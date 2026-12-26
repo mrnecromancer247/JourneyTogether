@@ -1,5 +1,5 @@
 # Starts test copies side by side in small windows: .\run.ps1 [-Copies 2] [-Friends 1-2_2-1]  (who invites whom on @invite)
-param([int]$Copies = 2, [string]$Friends = "", [string]$Exe = "Journey.exe.unpacked.exe", [int]$First = 1, [string]$GameArgs = " ", [int]$W = 960, [int]$H = 540)
+param([int]$Copies = 2, [string]$Friends = "", [string]$Exe = "Journey.exe.unpacked.exe", [int]$First = 1, [string]$GameArgs = " ", [int]$W = 1280, [int]$H = 720)
 $root = Split-Path $PSScriptRoot; $rt = Join-Path $root 'runtime'
 $seed = Join-Path $rt 'save1\Annapurna Interactive\Journey\Steam\Journey.cfg'
 for ($i = $First; $i -le $Copies; $i++) {

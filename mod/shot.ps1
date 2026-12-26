@@ -12,4 +12,4 @@ public static string Shot(IntPtr h,string f){ R r; GetWindowRect(h,out r); int w
 '@
 [void][W]::SetProcessDPIAware()
 $i = 0
-Get-Process | Where-Object { $_.ProcessName -like 'Journey.exe*' } | Sort-Object StartTime | ForEach-Object { $i++; "$i pid $($_.Id) '$($_.MainWindowTitle)' responding=$($_.Responding) " + [W]::Shot($_.MainWindowHandle, "$Out\shot$i.png") }
+Get-Process | Where-Object { $_.ProcessName -like 'Journey*' -and $_.Path -like '*\test\*' } | Sort-Object StartTime | ForEach-Object { $i++; "$i pid $($_.Id) '$($_.MainWindowTitle)' responding=$($_.Responding) " + [W]::Shot($_.MainWindowHandle, "$Out\shot$i.png") }

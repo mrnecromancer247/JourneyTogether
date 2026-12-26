@@ -1,6 +1,7 @@
 #include "local_steam.h"
 #include "party.h"
 #include "multi.h"
+#include "menu.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <share.h>
@@ -36,16 +37,20 @@ static void regCb(void* c,int id){ if(!g_inst||!local::RegisterCallback(c,id)) r
 static void unregCb(void* c){ if(!g_inst||!local::UnregisterCallback(c)) rUnregCb(c); }
 static void regRes(void* c,uint64_t h){ if(!g_inst||!local::RegisterCallResult(c,h)) rRegRes(c,h); }
 static void unregRes(void* c,uint64_t h){ if(!g_inst||!local::UnregisterCallResult(c,h)) rUnregRes(c,h); }
-static void* g_friends;
+static void *g_friends, *g_names, *g_utils;
+static const char* NameOf(uint64_t id){ if(!g_names) return ""; void** v=*(void***)g_names; return id==party::Self()?((const char*(*)(void*))v[0])(g_names):((const char*(*)(void*,uint64_t))v[7])(g_names,id); }
 static void OverlayInvite(uint64_t lobby){
     auto f=(void(*)(void*,uint64_t))GetProcAddress(GetModuleHandleA("steam_api64.dll"),"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
+    auto on=(bool(*)(void*))GetProcAddress(GetModuleHandleA("steam_api64.dll"),"SteamAPI_ISteamUtils_IsOverlayEnabled");
+    if(on&&g_utils&&!on(g_utils)){ Log("[party] Steam overlay is off"); party::Say("Turn on the Steam overlay to invite friends"); return; }
     Log("[party] opening invite window for %llx",lobby); if(f) f(g_friends,lobby); }
 
 static void* hContextInit(void* p){
     void** c=(void**)rContextInit(p); if(!c||!c[1]||!c[2]||!c[4]||!c[8]) return c;
     if(!party::Ready()||c[4]!=party::Matchmaking()){ // fields follow CSteamAPIContext of this SDK
-        g_friends=c[2];
+        g_friends=c[2]; g_utils=c[3];
         if(g_inst){ c[1]=local::WrapUser(c[1]); c[2]=local::WrapFriends(c[2]); c[4]=local::Matchmaking(); c[5]=local::WrapStats(c[5]); c[8]=local::Networking(); c[9]=0; } // no cloud saves
+        g_names=c[2];
         party::Init({c[4],c[8],c[1],regCb,unregCb,regRes,unregRes,g_inst?local::Invite:OverlayInvite});
         c[4]=party::Matchmaking(); c[8]=party::Networking();
         Log("[mod] Steam interfaces replaced"); }
@@ -55,7 +60,7 @@ static void hUnregCb(void* c){ if(party::Ready()) party::UnregisterCallback(c); 
 static void hRegRes(void* c,uint64_t h){ if(party::Ready()) party::RegisterCallResult(c,h); else regRes(c,h); }
 static void hUnregRes(void* c,uint64_t h){ if(party::Ready()) party::UnregisterCallResult(c,h); else unregRes(c,h); }
 
-// F2 invites, F3 leaves; the state is shown in the window title.
+// Without the menu (menu.cpp, F1): F2 invites, F3 leaves; the state is shown in the window title.
 static HWND g_wnd; static BOOL CALLBACK FindWnd(HWND h,LPARAM){ DWORD p; GetWindowThreadProcessId(h,&p); if(p!=GetCurrentProcessId()||!IsWindowVisible(h)||GetWindow(h,GW_OWNER)) return TRUE; g_wnd=h; return FALSE; }
 static bool Pressed(int key,bool& was){ bool d=(GetAsyncKeyState(key)&0x8000)!=0, hit=d&&!was; was=d; return hit; }
 static void Keys(){
@@ -63,7 +68,7 @@ static void Keys(){
     static bool f2,f3; bool a=Pressed(VK_F2,f2), b=Pressed(VK_F3,f3);
     if(GetForegroundWindow()==g_wnd){ if(a) party::Invite(); if(b) party::Leave(); }
     static const wchar_t* shown=L""; const wchar_t* s=party::Status(); if(s!=shown&&wcscmp(s,shown)){ shown=s; wchar_t t[128]; swprintf_s(t,L"Journey%s",s); SetWindowTextW(g_wnd,t); } }
-static void hRun(){ rRun(); if(g_inst) local::Pump(); party::Pump(); Keys(); }
+static void hRun(){ rRun(); if(g_inst) local::Pump(); party::Pump(); Keys(); menu::Update(NameOf); }
 static HANDLE WINAPI hMutex(LPSECURITY_ATTRIBUTES s,BOOL o,LPCSTR n){
     char b[64]; if(n&&!strcmp(n,"Local\\Journey")){ sprintf_s(b,"Local\\Journey.test%d",g_inst); n=b; } return rMutex(s,o,n); }
 static BOOL WINAPI hFolder(HWND h,LPSTR out,int id,BOOL create){
@@ -125,7 +130,12 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
     ok&=Patch("KERNEL32.dll","GetProcAddress",hProc,(void**)&rProc);
     ok&=Patch("XINPUT9_1_0.dll","XInputGetState",hPad,(void**)&rPad);
     HANDLE pm=CreateFileMappingA(INVALID_HANDLE_VALUE,0,PAGE_READWRITE,0,sizeof(Pad)*4,"Local\\JourneyTogether.pad"); if(pm) g_pads=(Pad*)MapViewOfFile(pm,FILE_MAP_ALL_ACCESS,0,0,0); }
+    char nm[4]=""; GetEnvironmentVariableA("JT_NOMENU",nm,4);
+    if(g_inst&&nm[0]) Log("[menu] off for this test"); else if(ok&&!menu::Install(Patch)) Log("[menu] unavailable");
     if(!ok){ MessageBoxA(0,"Unsupported Journey.exe","JourneyTogether",0); return FALSE; } // never fall back to real saves
     char gd[4]=""; GetEnvironmentVariableA("JT_GUARD",gd,4); if(g_inst&&gd[0]) multi::GuardHeap();
-    if(g_inst) multi::WatchCrashes(); char no[4]=""; GetEnvironmentVariableA("JT_NOMULTI",no,4); if(g_inst&&no[0]) Log("[multi] off for this test"); else if(!multi::Install()) Log("[multi] unavailable");
+    if(g_inst) multi::WatchCrashes();
+#ifndef JT_TWO
+    char no[4]=""; GetEnvironmentVariableA("JT_NOMULTI",no,4); if(g_inst&&no[0]) Log("[multi] off for this test"); else if(!multi::Install()) Log("[multi] unavailable");
+#endif
     if(g_inst) HookLog(); if(!InstallConsole(dir,g_inst)) Log("[mod] console unavailable"); Log("[mod] loaded, copy %d",g_inst); return TRUE; }

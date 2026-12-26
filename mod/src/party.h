@@ -2,6 +2,7 @@
 // sees one virtual meeting room that holds only the friend, and random matchmaking is off.
 #pragma once
 #include <stdint.h>
+#include <string>
 namespace party {
 struct Backend {                       // real Steam, or the local test transport
     void *mm, *net, *user;             // ISteamMatchmaking009, ISteamNetworking005, ISteamUser019
@@ -17,7 +18,9 @@ void RegisterCallResult(void* cb, uint64_t call); void UnregisterCallResult(void
 void Pump();
 void Invite();                         // create the party if needed, then open the friend picker
 void Join(uint64_t lobby); void Leave();
-bool Active();
+bool Active(); bool Joining(); int Limit();         // Joining: a create or join request is on its way
+struct Member { uint64_t id; int state; }; int Members(Member out[3]); // state 0 linking, 1 connected, 2 silent for a while
+void Say(const char* text, uint64_t who=0); bool TakeNotice(std::string* text, uint64_t* who); // short news for the player; who: a name goes first
 int Friends(uint64_t out[3]);          // the other members we have a link to
 uint64_t GamePartner(); bool GameConnected(); uint64_t Self(); // GamePartner: whom the game's own two-player link belongs to
 bool Send(uint64_t to, const void* d, uint32_t n, bool reliable); bool Read(uint64_t* from, void* d, uint32_t cap, uint32_t* got);

@@ -1,6 +1,6 @@
 """Virtual gamepad for test copies: pad.py <copy[,copy]> <A|B|START|UP|DOWN|NONE...> [seconds] [lx ly]   (stick -1..1)"""
 import mmap, struct, sys, time
-BTN = dict(NONE=0, UP=1, DOWN=2, LEFT=4, RIGHT=8, START=0x10, BACK=0x20, LB=0x100, RB=0x200, A=0x1000, B=0x2000, X=0x4000, Y=0x8000)
+BTN = dict(NONE=0, UP=1, DOWN=2, LEFT=4, RIGHT=8, START=0x10, BACK=0x20, LS=0x40, RS=0x80, LB=0x100, RB=0x200, A=0x1000, B=0x2000, X=0x4000, Y=0x8000)
 copies = [int(c) for c in sys.argv[1].split(',')]
 b = 0
 for n in sys.argv[2].split('+'): b |= BTN[n.upper()]
