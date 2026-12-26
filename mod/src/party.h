@@ -1,0 +1,29 @@
+// Party layer between the game and Steam. Outside a party every call goes straight to Steam. Inside a party the game
+// sees one virtual meeting room that holds only the friend, and random matchmaking is off.
+#pragma once
+#include <stdint.h>
+namespace party {
+struct Backend {                       // real Steam, or the local test transport
+    void *mm, *net, *user;             // ISteamMatchmaking009, ISteamNetworking005, ISteamUser019
+    void (*regCb)(void*, int); void (*unregCb)(void*);
+    void (*regRes)(void*, uint64_t); void (*unregRes)(void*, uint64_t);
+    void (*invite)(uint64_t lobby);    // shows the friend picker
+};
+void Init(const Backend& b);
+bool Ready();
+void* Matchmaking(); void* Networking();   // what the game gets instead of the raw interfaces
+void RegisterCallback(void* cb, int id); void UnregisterCallback(void* cb);
+void RegisterCallResult(void* cb, uint64_t call); void UnregisterCallResult(void* cb, uint64_t call);
+void Pump();
+void Invite();                         // create the party if needed, then open the friend picker
+void Join(uint64_t lobby); void Leave();
+bool Active();
+int Friends(uint64_t out[3]);          // the other members we have a link to
+uint64_t GamePartner(); bool GameConnected(); uint64_t Self(); // GamePartner: whom the game's own two-player link belongs to
+bool Send(uint64_t to, const void* d, uint32_t n, bool reliable); bool Read(uint64_t* from, void* d, uint32_t cap, uint32_t* got);
+bool StaleRoom(uint64_t lobby);         // the game believes it is in this lobby, but it no longer is
+const wchar_t* Status();
+bool TakeJoinRefused();                // true once after a join request of the game was refused
+bool TakeHangUp();                     // true once when the game must call its own Disconnect
+}
+void* WrapInterface(void* real, int slots, void*** vtable);

@@ -1,0 +1,14 @@
+# The game itself, its executables and anything taken from it: never commit
+/Journey/
+/test/
+*.exe
+*.dmp
+*.mdmp
+# Logs, test saves, pictures, save backups
+/runtime/
+/backup/saves_*/
+# Build output
+/mod/build/
+__pycache__/
+*.obj
+*.pdb
