@@ -9,6 +9,8 @@
 #include <malloc.h>
 #include <string.h>
 #include <vector>
+#include <map>
+#include <algorithm>
 #include <d3d11.h>
 #include <d3d10.h>
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
@@ -36,7 +38,7 @@ static bool Replace(u32 rva,const u8* want,int n,void* with){ // replace a whole
 struct Stream { int bit, pad; u8 *cur, *start; u32 size, write; int b2, p2; u8 *c2, *s2; u32 z2, w2; };
 static Stream Open(u8* buf,u32 n,bool write){ Stream s={0,0,buf,buf,n,(u32)write,0,0,0,0,0,1}; return s; }
 static u32 Used(const Stream& s){ return (u32)(s.cur-s.start)+(s.bit>0); }
-enum { mState=1, mVars=2, mTrigger=3, mSong=4 };
+enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5 };
 #pragma pack(push,1)
 struct Head { u8 type, epoch; u16 seq; int level; };
 #pragma pack(pop)
@@ -55,10 +57,11 @@ static void SendVars(u8* game,u64 only,bool all){
     auto flush=[&]{ if(m.size()>sizeof h){ if(only) party::Send(only,&m[0],(u32)m.size(),true); else ToExtras(game,&m[0],(u32)m.size()); } m.resize(sizeof h); };
     for(u32 i=0;i<g_vars.size();i++){ Var& v=g_vars[i]; if(!(all?v.changed:v.pending)) continue; if(!all) v.pending=false; u8 b[256]; u32 n=VarBytes(VarAt(vb,i),b); if(n>250) continue;
         if(m.size()+n+3>1000) flush(); m.push_back((u8)i); m.push_back((u8)(i>>8)); m.push_back((u8)n); m.insert(m.end(),b,b+n); } flush(); }
+static bool NotMine(u8* var);
 static void ScanVars(u8* game){
     u8* vb=P(game,0x260); u32 n=*(u32*)(vb+0x2008); int lv=*(int*)(P(game,0x1e0)+0x14); if(n>256) return; u8 b[256];
     if(lv!=g_varLevel||vb[0x2010]!=g_varEpoch||n!=g_vars.size()){ g_varLevel=lv; g_varEpoch=vb[0x2010]; g_vars.assign(n,Var()); for(u32 i=0;i<n;i++){ u32 k=VarBytes(VarAt(vb,i),b); g_vars[i].sent.assign(b,b+k); } Log("[multi] level %d epoch %d: %u shared variables",lv,g_varEpoch,n); return; }
-    for(u32 i=0;i<n;i++){ u8* v=VarAt(vb,i); if(!v[8]) continue; u32 k=VarBytes(v,b); Var& c=g_vars[i]; if(k==c.sent.size()&&!memcmp(b,c.sent.data(),k)) continue; c.sent.assign(b,b+k); c.changed=c.pending=true; }
+    for(u32 i=0;i<n;i++){ u8* v=VarAt(vb,i); if(!v[8]) continue; if(NotMine(v)){ v[8]=0; continue; } u32 k=VarBytes(v,b); Var& c=g_vars[i]; if(k==c.sent.size()&&!memcmp(b,c.sent.data(),k)) continue; c.sent.assign(b,b+k); c.changed=c.pending=true; }
     static ULONGLONG last; if(GetTickCount64()-last>=50){ last=GetTickCount64(); SendVars(game,0,false); } }
 static void TakeVars(u8* game,const u8* p,const u8* e){
     u8* vb=P(game,0x260); while(p+3<=e){ u32 i=p[0]|p[1]<<8,n=p[2]; p+=3; if(p+n>e||i>=g_vars.size()) return; u8 b[256+16]={}; memcpy(b,p,n); p+=n;
@@ -86,12 +89,14 @@ static void SongUpdate(u8* song,float dt,u8* barn,void* cam,u64 a,u64 b,u64 c,u6
     int i=g_game?(int)((song-0x10-P(g_game,0x1b8))/0x70):-1; Slot* s=i>=0&&i<16&&song[0x3d]&&g_song[i].by&&g_song[i].number==*(u32*)(song+0x40)?g_song[i].by:0;
     if(s){ if(!s->shown){ song[0x58]=0; return; } u8* sh=s->sh; memcpy(sh+0xc0,barn+0xc0,0x40); *(float*)(sh+0x1520)=*(float*)(barn+0x1520); *(float*)(sh+0x1f14)=*(float*)(barn+0x1f14); *(int*)(sh+0x14)=*(int*)(barn+0x14); barn=sh; }
     Fn<void>(0x13e6b0,song,dt,barn,cam,a,b,c,d,e,f,g,h); }
+static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000;
 static void Receive(u8* game){
     u8* barn=P(game,0x1e0); u8 b[1200]; u64 from; u32 n;
     while(party::Read(&from,b,sizeof b,&n)){ if(n<sizeof(Head)) continue; Head h; memcpy(&h,b,sizeof h); u8* p=b+sizeof h; bool here=h.level==*(int*)(barn+0x14)&&h.epoch==P(game,0x260)[0x2010];
         if(h.type==mState){ Slot* s=SlotOf(from); if(!s||!s->sh||(s->have&&(short)(h.seq-s->seq)<=0)) continue; u8 t[1264]={}; memcpy(t,p,n-sizeof h); Stream st=Open(t,(u32)(n-sizeof h),false);
             Fn<bool>(0x117600,s->sh+0x60,&st); Fn<bool>(0xa1660,s->sh+0x28d30,&st); *(int*)(s->sh+0x64)=h.level; s->seq=h.seq; s->have=true; s->last=GetTickCount64(); *(float*)(s->sh+0x28dc4)=0; }
         else if(h.type==mVars){ if(here&&g_vars.size()&&g_varLevel==h.level) TakeVars(game,p,b+n); }
+        else if(h.type==mAim&&here&&n==sizeof h+12){ u32 id=*(u32*)p; u64 who=*(u64*)(p+4); if(id&HIT) HitIn(id&~HIT,who); else AimIn(id,who); }
         else if(h.type==mSong&&here&&n==sizeof h+44){ Slot* s=SlotOf(from); if(s&&s->shown) SongIn(game,s,p); }
         else if(h.type==mTrigger&&here&&n>=sizeof h+2){ u32 i=*(u16*)p; u8* tb=P(game,0x258); if(i<*(u32*)(tb+0x4008)){ u8* t=*(u8**)(tb+8+i*8); Log("[multi] event %u from %llu",i,from); if(t) ((void(*)(void*))(*(void***)t)[15])(t); } } } }
 // The game's farewell scene (RemoteDisconnectModule): a partner who has gone sits down and fades, and until that ends the
@@ -140,7 +145,8 @@ static void Load(void* d,void* a,void* b,void* c,void* e,void* f,const char* mes
     Fn<void>(0xa32c0,d,a,b,c,e,f,mesh,g,h,remote);
     for(auto& s:g_s) if(s.d){ Fn<void>(0xa32c0,(void*)s.d,a,b,c,e,f,mesh,g,h,remote); s.shown=s.have=false; }
     g_loaded=true; Log("[multi] extra players loaded"); }
-static void Unload(void* d,void* m){ Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
+static void ForgetGuards();
+static void Unload(void* d,void* m){ Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ForgetGuards(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
 // What the level start-up object (0x173590) does for the built-in remote: outfit, skeleton, scale, "ready" flag.
 static void Dress(u8* d,u8* like,u8* game){
     *(u32*)(d+0x1430)=*(u32*)(like+0x1430); u8* o=P(like,0x2238); if(!o||!like[0x1479]||(P(d,0x2238)==o&&d[0x1479])) return;
@@ -291,6 +297,53 @@ static u8* Seat(u8* t,float* pos,bool pair,bool host){
     for(int i=0;i<3;i++){ d[i]=pb[i]-pa[i]; len+=d[i]*d[i]; } if(len<0.01f) return own; float k=len<2.6f?-1.f:1.f/3;
     __declspec(align(16)) static u8 copy[2][0x80]; u8* m=copy[local]; memcpy(m,rank&1?b:a,0x80); float* p=(float*)(m+0x10); if(rank>1) for(int i=0;i<3;i++) p[i]+=rank&1?-d[i]*k:d[i]*k;
     Log("[multi] place %d for %s: %.1f %.1f %.1f",rank+1,local?"me":"the partner",p[0],p[1],p[2]); return m; }
+// Guardians. The host or the partner decides for a creature, and the rest follow through shared variables. Two pairs meant two different
+// guardians fighting over the same variables, so with extra travellers the party's host alone decides for guardians. The game gives an
+// attack two targets, marks fixed to the host and to the partner: for the others the first mark is lent to them for the test, whom the
+// guardian has chosen is told to everybody, and the attack then follows a mark of our own that stays on that traveller.
+struct Aim { u64 who; ULONGLONG when; bool told[N]; __declspec(align(16)) u8 mark[0x80]; }; static std::map<u32,Aim> g_aim; static std::vector<u8*> g_guards; static u8* g_attack;
+static bool AnyExtra(){ if(g_loaded) for(auto& s:g_s) if(s.shown) return true; return false; }
+// Starting a rail or an attack marks its shared variable as changed in every copy. In a pair the one who follows tells only the one who
+// decides, who does not listen; with more players the followers would disturb each other. So only the deciding copy may send these.
+static std::vector<u8*> g_guardVars;
+static void GuardVar(u8* v){ if(std::find(g_guardVars.begin(),g_guardVars.end(),v)==g_guardVars.end()) g_guardVars.push_back(v); }
+static bool NotMine(u8* v){ return !g_guardVars.empty()&&std::find(g_guardVars.begin(),g_guardVars.end(),v)!=g_guardVars.end()&&AnyExtra()&&!PartyHost(P(g_game,0x1e0)); }
+static void ForgetGuards(){ g_aim.clear(); g_guards.clear(); g_guardVars.clear(); g_attack=0; }
+static void Guard(u8* c){ if(c&&std::find(g_guards.begin(),g_guards.end(),c)==g_guards.end()){ g_guards.push_back(c); Log("[multi] guardian %p",c); } }
+static bool OthersCreature(u8* c,u8* barn){ // replaces 0x9b5e0: is this creature moved by another copy?
+    if(AnyExtra()&&std::find(g_guards.begin(),g_guards.end(),c)!=g_guards.end()) return !PartyHost(barn);
+    if(!barn[0xa2]||barn[0x1670c]||*(int*)(barn+0x64)!=*(int*)(barn+0x14)) return false; return (c[0x1258]!=0)==(barn[8]!=0); }
+static float* Where(u64 who){ u8* barn=P(g_game,0x1e0); if(who==party::Self()) return (float*)(barn+0xc0); if(Linked(barn,who)) return (float*)(barn+0x14700); Slot* s=who?SlotOf(who):0; return s&&s->shown?(float*)(s->d+0x10):0; }
+static u8* Mark(u32 id,u8* like){ auto i=g_aim.find(id); if(i==g_aim.end()||!i->second.who) return like; float* p=Where(i->second.who); if(!p) return like; u8* m=i->second.mark; memcpy(m,like,0x80); memcpy(m+0x10,p,12); m[0x40]=1; return m; }
+static void AimIn(u32 id,u64 who){ g_aim[id].who=who; g_aim[id].when=GetTickCount64(); Log("[multi] guardian attack %u goes for %llu",id,who); }
+static bool Near3(float* a,float* b){ float d=0; for(int i=0;i<3;i++) d+=(a[i]-b[i])*(a[i]-b[i]); return d<9; }
+static u8* PickTarget(u8* a,void* world){ // whom does the guardian see?
+    u8* m=Fn<u8*>(0x19aa90,a,world); if(!AnyExtra()||!P(a,0x60)||!*(u64*)(P(a,0x60)+0x10)) return m;
+    u8* first=Fn<u8*>(0x9c370,**(void***)(P(a,0x60)+8)); u64 mate=party::GamePartner(),who=0; float* me=Where(party::Self()),*he=Linked(P(g_game,0x1e0),mate)?Where(mate):0; float* at=(float*)((m?m:first)+0x10);
+    if(Near3(at,me)) who=party::Self(); if(he&&Near3(at,he)&&!(who&&*(u32*)(a+0xe4)==(P(g_game,0x1e0)[8]?0u:1u))) who=mate; if(!who) return m; // a fixed mark, not a traveller
+    if(!m){ who=0; u8 keep[0x40]; memcpy(keep,first+0x10,0x40); for(auto& s:g_s) if(s.shown&&!who){ memcpy(first+0x10,s.d+0x10,12); first[0x40]=1; if(Fn<u8*>(0x19aa90,a,world)==first) who=s.who; } memcpy(first+0x10,keep,0x40); if(!who) return 0; m=first; }
+    u32 id=*(u32*)(a+0x10); Aim& g=g_aim[id]; if(g.who&&Where(g.who)&&GetTickCount64()-g.when<500) return Mark(id,m); // it looks several times before the attack starts: stay with the first choice
+    if(g.who==who) g.when=GetTickCount64(); else { AimIn(id,who); struct { Head h; u32 id; u64 who; } t; memset(&t,0,sizeof t); t.h=MakeHead(mAim,g_game); u8 b[sizeof(Head)+12]; memcpy(b,&t.h,sizeof(Head)); memcpy(b+sizeof(Head),&id,4); memcpy(b+sizeof(Head)+4,&who,8);
+        u64 f[3]; int c=party::Friends(f); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true); }
+    return Mark(id,m); }
+static u8* AimMark(void* o){ u8* m=Fn<u8*>(0x9c370,o); return g_attack&&AnyExtra()?Mark(*(u32*)(g_attack+0x10),m):m; }
+static bool IsGuard(u8* c){ return std::find(g_guards.begin(),g_guards.end(),c)!=g_guards.end(); }
+static bool RailVars(u8* r){ bool any=false; u8* k=P(r,0x48); if(k&&P(r,0xd0)&&!g_guards.empty()) for(u64 i=0;i<*(u64*)(k+0x10);i++) if(IsGuard(*(*(u8***)(k+8)+i))){ any=true; if(r[0x71]) GuardVar(P(r,0xd0)+i*0xb0); } return any; }
+static void RailStart(u8* r,u8* game){ bool g=RailVars(r); Fn<void>(0x1b0d00,r,game); if(g) Log("[multi] guardian rail %u starts, running %d",*(u32*)(r+0x10),r[0x41]); }
+static void RailUpdate(u8* r,u8* game){ u8 on=r[0x41]; bool g=on&&RailVars(r); Fn<void>(0x1b0e60,r,game); if(g&&!r[0x41]) Log("[multi] guardian rail %u ends",*(u32*)(r+0x10)); }
+static void AttackStart(u8* a,u8* game){ GuardVar(a+0xd0); Guard(P(a,0x48)); memset(g_aim[*(u32*)(a+0x10)].told,0,sizeof(bool)*N); g_attack=a; Fn<void>(0x1986f0,a,game); g_attack=0; Log("[multi] guardian attack %u starts on %llu, state %u",*(u32*)(a+0x10),g_aim[*(u32*)(a+0x10)].who,*(u32*)(a+0xac)); }
+static void AttackUpdate(u8* a,u8* game){ Guard(P(a,0x48)); if(P(a,0xb0)&&AnyExtra()) Mark(*(u32*)(a+0x10),P(a,0xb0)); g_attack=a; Fn<void>(0x198a90,a,game); g_attack=0; }
+static void AttackChoice(u8* h,u8* game){ Guard(P(h,0x48)); Fn<void>(0x19b1d0,h,game); }
+static void GuardUpdate(u8* b,u8* game){ if(u8* k=P(b,0x48)) for(u64 i=0;i<*(u64*)(k+0x10)&&i<16;i++) Guard((*(u8***)(k+8))[i]); Fn<void>(0x1bdd90,b,game); }
+// Every copy decides only whether its own traveller was hit and tells the others; judging by eye, copies disagreed about somebody who stood close by.
+static void HitIn(u32 id,u64 who){ Slot* s=SlotOf(who); if(s) g_aim[id].told[s-g_s]=true; }
+static void AttackHit(u8* a,u8* me,u8* he,void* at,void* fx,void* snd){ // flags +0xf8 and +0xf9: already hit me, the partner
+    u8 was=a[0xf8]; Fn<void>(0x19a560,a,me,he,at,fx,snd); if(!g_loaded) return; u32 id=*(u32*)(a+0x10); Aim& g=g_aim[id]; u8 f8=a[0xf8],f9=a[0xf9];
+    if(f8&&!was){ Log("[multi] guardian hits me"); u8 b[sizeof(Head)+12]; Head h=MakeHead(mAim,g_game); u32 hit=id|HIT; u64 who=party::Self(); memcpy(b,&h,sizeof h); memcpy(b+sizeof h,&hit,4); memcpy(b+sizeof h+4,&who,8); ToExtras(g_game,b,sizeof b); }
+    u8* c=P(a,0x48); if(!c) return; float keep[3]; memcpy(keep,c+0x110,12);
+    for(int i=0;i<N;i++) if(g_s[i].shown&&g.told[i]){ g.told[i]=false; a[0xf8]=1; a[0xf9]=0; memcpy(c+0x110,g_s[i].d+0x10,12); Fn<void>(0x19a560,a,me,g_s[i].d,at,fx,snd); memcpy(c+0x110,keep,12); Log("[multi] guardian hits %llu, shown %d",g_s[i].who,a[0xf9]); }
+    a[0xf8]=f8; a[0xf9]=f9; }
+static void AttackPull(u8* a,u8* he){ Fn<void>(0x19a960,a,he); if(g_loaded) for(auto& s:g_s) if(s.shown) Fn<void>(0x19a960,a,s.d); } // the light pulls at the scarf
 static void LinkUpdate(u8* m,u8* game){
     Fn<void>(0x2155f0,m,game); if(!g_loaded) return; u8* me=P(game,0x1e0)+LOCAL; float dt=*(float*)(P(game,0x68)+0x10);
     u8 a=me[0x50],b=me[0x51],c=me[0x1df8]; bool own=a!=0,flash=false; u8* e=P(P(game,0x240),8); u64 id=Fn<u64>(0xac380); while(e&&(*(u64(***)(void*))e)[1](e)!=id) e=P(e,8);
@@ -354,8 +407,9 @@ static bool GrowObjects(){
     auto add=[](u32 at,u32 v){ DWORD o; VirtualProtect(B+at,4,PAGE_EXECUTE_READWRITE,&o); *(u32*)(B+at)+=v; VirtualProtect(B+at,4,o,&o); FlushInstructionCache(GetCurrentProcess(),B+at,4); };
     for(auto& x:t) add(x.at,more*0x10d0); add(0x9f061,more); add(0x9f122,more); return true; }
 bool multi::Install(){
-    B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
+    B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
     return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
-      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)AsParty<0x18ac60>)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
+      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)AsParty<0x18ac60>)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,(void*)OthersCreature)&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
+      Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
 void multi::WatchCrashes(){ B=(u8*)GetModuleHandleA(0); AddVectoredExceptionHandler(1,Crash); }
