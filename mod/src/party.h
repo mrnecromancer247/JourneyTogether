@@ -17,7 +17,12 @@ void RegisterCallback(void* cb, int id); void UnregisterCallback(void* cb);
 void RegisterCallResult(void* cb, uint64_t call); void UnregisterCallResult(void* cb, uint64_t call);
 void Pump();
 void Invite();                         // create the party if needed, then open the friend picker
-void Join(uint64_t lobby); void Leave();
+void Join(uint64_t lobby, uint64_t host=0); void Leave(); // host: who invited; 0 = the owner of the party
+void SetLevel(int level);              // the level this player walks in, -1 in the title menu or while loading
+int PullTo();                          // the level this player must go to after accepting an invite, -1 = stay
+
+void SetSpot(const float* p);          // a safe place beside this player while they are on the ground, or 0
+bool SpotOfHost(float* p); uint64_t HostToReach(); void AtHost(); // after an invite: where to appear once on the host's level; AtHost: done
 bool Active(); bool Joining(); int Limit();         // Joining: a create or join request is on its way
 struct Member { uint64_t id; int state; }; int Members(Member out[3]); // state 0 linking, 1 connected, 2 silent for a while
 void Say(const char* text, uint64_t who=0); bool TakeNotice(std::string* text, uint64_t* who); // short news for the player; who: a name goes first

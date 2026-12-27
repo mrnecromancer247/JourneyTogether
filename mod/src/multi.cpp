@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <malloc.h>
 #include <string.h>
+#include <math.h>
 #include <vector>
 #include <map>
 #include <algorithm>
@@ -17,7 +18,7 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 static u8* B; static bool g_loaded; static int g_watch; // g_watch: frames left to check memory after somebody appeared (tests only)
 #define POINT(w) do{ if(g_watch>0) multi::GuardPoint(w); }while(0)
 
-static u8* g_game;
+static u8* g_game; static ULONGLONG g_seated;
 static const int BARN=0x28dd0, LOCAL=0xB0, REMOTE=0x146F0, N=3;
 bool g_oldPose=false; // console "@oldpose": the game's own way, for comparing
 struct Slot { u8 *sh, *d; u64 who; u16 seq; bool have, shown; ULONGLONG last, recount; }; static Slot g_s[N];
@@ -34,6 +35,16 @@ static bool Redirect(u32 site,u32 target,void* hook){ // replace the target of o
 static bool Replace(u32 rva,const u8* want,int n,void* with){ // replace a whole function
     u8* s=B+rva; if(memcmp(s,want,n)){ Log("[multi] unexpected code at %x",rva); return false; }
     DWORD o; VirtualProtect(s,14,PAGE_EXECUTE_READWRITE,&o); Jump(s,with); VirtualProtect(s,14,o,&o); FlushInstructionCache(GetCurrentProcess(),s,14); return true; }
+
+// The game's compiler knows which registers a small function leaves alone and keeps values in them across the call (regcheck.py finds such
+// callers). A C++ hook for such a function goes through this stub, which gives every register back except the result.
+static void* Keeping(void* hook){
+    if(!Near()) return hook; static int used; u8 *t=g_near+2112+used,*c=t; auto put=[&](std::initializer_list<int> b){ for(int x:b) *c++=(u8)x; };
+    put({0x51,0x52,0x41,0x50,0x41,0x51,0x41,0x52,0x41,0x53, 0x48,0x81,0xEC,0x88,0,0,0}); // push rcx,rdx,r8..r11; sub rsp,88h
+    for(int i=0;i<6;i++) put({0x0F,0x29,0x44|i<<3,0x24,0x20+i*16});                       // movaps [rsp+20h+i*16],xmm(i)
+    put({0x48,0xB8}); memcpy(c,&hook,8); c+=8; put({0xFF,0xD0});                          // mov rax,hook; call rax
+    for(int i=0;i<6;i++) put({0x0F,0x28,0x44|i<<3,0x24,0x20+i*16});
+    put({0x48,0x81,0xC4,0x88,0,0,0, 0x41,0x5B,0x41,0x5A,0x41,0x59,0x41,0x58,0x5A,0x59,0xC3}); used+=(int)((c-t+15)&~15); return t; }
 
 // ---- messages: the game's own bit stream and serializers, our own channel ------
 struct Stream { int bit, pad; u8 *cur, *start; u32 size, write; int b2, p2; u8 *c2, *s2; u32 z2, w2; };
@@ -207,6 +218,7 @@ static void Render(u8* barn,u8* ctx){
     POINT("before render"); if(g_loaded&&g_game&&(barn[0xa2]||barn[0xa4])&&barn[REMOTE+0x1479]) WearBody(g_game,barn+REMOTE); Fn<void>(0x117790,barn,ctx); POINT("after own render"); if(!g_loaded) return;
     for(auto& s:g_s) if(s.shown){ u8* d=s.d; // the remote half of 0x117790
         if(g_game) WearBody(g_game,d);
+        for(int at:{0x860,0xf00}){ u8* m=P(d,at); m=m?P(m,0x10):0; float* z=m?Fn<float*>(0x273a00,(void*)P(m,0x18),(const char*)(B+0x5dfaf8)):0; if(z) *z=1; } // "depthExtra": lifts the symbols on the chest out of the robe
         Fn<void>(0x274d70,(void*)(d+0x830)); Fn<void>(0x274d70,(void*)(d+0xed0));
         Fn<void>(0x274d70,(void*)(d+0x1e0)); Fn<void>(0x263aa0,(void*)(d+0x160),*(void**)(ctx+0x18));
         if(d[0xd40]) Fn<void>(0x263aa0,(void*)(d+0x7b0),*(void**)(ctx+0x60)); if(d[0x13e0]) Fn<void>(0x263aa0,(void*)(d+0xe50),*(void**)(ctx+0x60)); } }
@@ -325,7 +337,7 @@ template<u32 F> static void AsParty(void* m,u8* game){ u8* barn=P(game,0x1e0); u
 // the whole party: the first two get the game's own, the next two the ends of the same row, or the middle where the two are far apart.
 static u8* Seat(u8* t,float* pos,bool pair,bool host){
     u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!g_loaded||!P(t,0xa0)||!P(t,0x98)) return own;
-    bool local=t[0xc1]!=0,extra=false; u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate; int rank=0;
+    if(t[0xc1]) g_seated=GetTickCount64(); bool local=t[0xc1]!=0,extra=false; u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate; int rank=0;
     for(auto& s:g_s) if(s.shown||(s.who&&s.have&&GetTickCount64()-s.last<5000&&*(int*)(s.sh+0x64)==*(int*)(barn+0x14))){ extra=true; if(s.who<who) rank++; } if(!extra) return own; // also those hidden for a scene
     if(local){ if(Linked(barn,mate)&&mate<who) rank++; } else if(party::Self()<who) rank++;
     u8* a=Fn<u8*>(0x16ff10,t,pos,true,local),*b=Fn<u8*>(0x16ff10,t,pos,true,!local); float* pa=(float*)(a+0x10),*pb=(float*)(b+0x10),d[3],len=0;
@@ -425,8 +437,8 @@ static bool Virtual(u32 rva,void* hook){ // replace a virtual function in the cl
         DWORD o; VirtualProtect(q,8,PAGE_READWRITE,&o); *q=(u64)hook; VirtualProtect(q,8,o,&o); n++; }
     if(n!=1) Log("[multi] virtual %x found %d times",rva,n); return n>0; }
 
-static LONG CALLBACK Crash(EXCEPTION_POINTERS* e){ // tests only: name the place of a crash and save a dump before the process dies
-    auto r=e->ExceptionRecord; if(r->ExceptionCode!=0xC0000005&&r->ExceptionCode!=0xC0000374&&r->ExceptionCode!=0x80000003) return EXCEPTION_CONTINUE_SEARCH; static LONG n; if(InterlockedIncrement(&n)>1) return EXCEPTION_CONTINUE_SEARCH;
+static LONG CALLBACK Crash(EXCEPTION_POINTERS* e){ // name the place of a crash in the log (tests with JT_DUMP: save a dump too)
+    auto r=e->ExceptionRecord; if(r->ExceptionCode!=0xC0000005&&r->ExceptionCode!=0xC0000374&&r->ExceptionCode!=0x80000003) return EXCEPTION_CONTINUE_SEARCH; static LONG n; if(InterlockedIncrement(&n)>5) return EXCEPTION_CONTINUE_SEARCH;
     HMODULE m=0; char f[MAX_PATH]=""; GetModuleHandleExA(6,(LPCSTR)r->ExceptionAddress,&m); GetModuleFileNameA(m,f,sizeof f); char* s=strrchr(f,'\\');
     Log("[crash] at %s+%llx %s %llx, thread %u",s?s+1:"?",(u64)r->ExceptionAddress-(u64)m,r->ExceptionInformation[0]?"writing":"reading",(u64)r->ExceptionInformation[1],GetCurrentThreadId());
     { CONTEXT c=*e->ContextRecord; std::string t; for(int i=0;i<14&&c.Rip;i++){ u64 base=0; auto fn=RtlLookupFunctionEntry(c.Rip,&base,0); char x[32]; sprintf_s(x," %s%llx",base==(u64)B?"":"~",base?c.Rip-base:c.Rip); t+=x; // the calls that led here; ~ marks other modules
@@ -463,10 +475,38 @@ static bool GrowObjects(){
     if(*(u32*)(B+0x9f061)!=1024||*(u32*)(B+0x9f122)!=1024){ Log("[multi] object list: unexpected size"); return false; }
     auto add=[](u32 at,u32 v){ DWORD o; VirtualProtect(B+at,4,PAGE_EXECUTE_READWRITE,&o); *(u32*)(B+at)+=v; VirtualProtect(B+at,4,o,&o); FlushInstructionCache(GetCurrentProcess(),B+at,4); };
     for(auto& x:t) add(x.at,more*0x10d0); add(0x9f061,more); add(0x9f122,more); return true; }
+static float* Where(u64 who); // g_seated: when the level last led me to a marked place (altar, level start)
+static float Flat(const float* a,const float* b){ return sqrtf((a[0]-b[0])*(a[0]-b[0])+(a[2]-b[2])*(a[2]-b[2])); }
+// A guest appears beside the friend who invited them. The host says when that is safe: they have been on the ground for a second (dude +0x57 = in the air; walking and sliding are fine) and are not where
+// the level has seated them (altars, visions). The place is one the host has just walked over, two metres back, so there is ground.
+static void Beside(u8* game,ULONGLONG now,ULONGLONG calm){
+    float* me=(float*)(P(game,0x1e0)+0xc0); struct Step{ float p[3]; }; static std::vector<Step> trail; static float at[3],seat[3]; static ULONGLONG since,seated,tried,flew; static int tries; bool air=me[0]!=me[0]||((u8*)me)[0x47]; if(air) flew=now;
+    if(calm<200){ trail.clear(); since=now; tries=0; memcpy(at,me,12); memcpy(seat,me,12); }
+    if(seated!=g_seated||now-g_seated<3000){ seated=g_seated; memcpy(seat,me,12); }
+    if(Flat(at,me)>.3f||fabsf(at[1]-me[1])>.3f){ since=now; memcpy(at,me,12); if(!air&&(trail.empty()||Flat(trail.back().p,me)>.5f)){ Step s; memcpy(s.p,me,12); trail.push_back(s); if(trail.size()>40) trail.erase(trail.begin()); } }
+    bool still=now-since>1000; float spot[3]={me[0]+.7f,me[1],me[2]}; for(size_t i=trail.size();i--;) if(Flat(trail[i].p,me)>=2){ if(Flat(trail[i].p,me)<4&&fabsf(trail[i].p[1]-me[1])<1.5f) memcpy(spot,trail[i].p,12); break; }
+    party::SetSpot(now-flew>1000&&calm>2000&&Flat(seat,me)>2?spot:0);
+    u64 host=party::HostToReach(); if(!host||!g_game) return; float* he=Where(host); if(he&&Flat(he,me)<15&&fabsf(he[1]-me[1])<15){ Log("[multi] beside the host"); party::AtHost(); return; }
+    float to[4]={0,0,0,1}; if(calm<4000||(!still&&calm<15000)||now-tried<4000||!party::SpotOfHost(to)) return; // the level's own opening steps come first
+    float gap=Flat(to,me); if(++tries>3){ Log("[multi] could not get to the host"); party::AtHost(); return; }
+    Log("[multi] host is %.0f m away, going there: %.1f %.1f %.1f",gap,to[0],to[1],to[2]); to[1]+=.6f; tried=now; u8* d=P(game,0x1e0)+LOCAL; memcpy(d+0x10,to,16); memset(d+0x20,0,16); *(u32*)(d+0xcc)=0; Fn<void>(0x87880,(void*)(d+0x9b38)); } // as the game's own DebugTeleport (0xabad0), only not in front of the camera
+// A guest goes to the level of the friend who invited them. 0x21aa70 is the game's menu module, called every frame, also in play:
+// +0x21 the journey has begun (0: title menu); 0x403e290 = -2 fades an open menu out, title or pause, as after any choice. From the title menu we do what "Continue"
+// does (read the save into the traveller, close the menu), but with the friend's level.
+static void MenuUpdate(u8* menu,u8* game){
+    static const char* names[]={"Graveyard","Barrens","Desert","Canyon","Cave","Ruins","Mountain","Summit"};
+    static ULONGLONG calm,asked; static int to=-1; ULONGLONG now=GetTickCount64(); int level=*(int*)(P(game,0x1e0)+0x14);
+    // "Continue" says the journey has begun while the menu's own level is still there, so a level counts only after two quiet seconds.
+    static int was=-1; static u8 begun; if(!g_loaded||level!=was||begun!=menu[0x21]||game[0x1c0330]) calm=now; was=level; begun=menu[0x21]; // 0x1c0330: name of the level waiting to be loaded
+    party::SetLevel(menu[0x21]&&now-calm>2000?level:-1);
+    if(g_loaded) Beside(game,now,now-calm); int want=party::PullTo(); if(want>=0&&now-calm>2000&&!(to==want&&now-asked<30000)){ // not while a level is loading, and once per target
+        { to=want; asked=now; bool title=!menu[0x21]; char n[32]; sprintf_s(n,"Level_%s",names[want]); Log("[multi] going to %s%s",n,title?" from the title menu":""); party::Say("Joining session");
+            if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
+    if(want<0) to=-1; Fn<void>(0x21aa70,menu,game); }
 bool multi::Install(){
     B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
     return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
-      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,(void*)OthersCreature)&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
-      Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
+      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
+      Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21aa70,(void*)MenuUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
 void multi::WatchCrashes(){ B=(u8*)GetModuleHandleA(0); AddVectoredExceptionHandler(1,Crash); }

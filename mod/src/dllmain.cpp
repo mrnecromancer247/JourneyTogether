@@ -37,7 +37,50 @@ static void regCb(void* c,int id){ if(!g_inst||!local::RegisterCallback(c,id)) r
 static void unregCb(void* c){ if(!g_inst||!local::UnregisterCallback(c)) rUnregCb(c); }
 static void regRes(void* c,uint64_t h){ if(!g_inst||!local::RegisterCallResult(c,h)) rRegRes(c,h); }
 static void unregRes(void* c,uint64_t h){ if(!g_inst||!local::UnregisterCallResult(c,h)) rUnregRes(c,h); }
-static void *g_friends, *g_names, *g_utils;
+static void *g_friends, *g_names, *g_utils; static char g_dir[MAX_PATH];
+// The mod has a save of its own: JourneyTogetherSave\SAVE.BIN next to Journey.exe. The game keeps SAVE.BIN in the Steam cloud
+// (ISteamRemoteStorage: 0 FileWrite, 1 FileRead, 6 FileDelete, 13 FileExists, 15 GetFileSize), or, when the cloud is off, in
+// AppData\Local through fopen (its only user of that name is 0x139ac0). Both ways lead to the own save. It begins as a copy of the player's
+// own save; after that the own save is neither read nor written while the mod is installed.
+struct Cloud { void** vt; void* real; }; static Cloud* g_store; static char g_own[MAX_PATH];
+static bool IsSave(const char* n){ return n&&!_stricmp(n,"SAVE.BIN"); }
+static int OwnRead(void* d,int cap){ FILE* f=_fsopen(g_own,"rb",_SH_DENYNO); if(!f) return 0; int n=(int)fread(d,1,cap,f); fclose(f); return n; }
+static bool OwnWrite(const void* d,int n){ char t[MAX_PATH]; sprintf_s(t,"%s.new",g_own); FILE* f=_fsopen(t,"wb",_SH_DENYRW); bool ok=f&&fwrite(d,1,n,f)==(size_t)n; if(f&&fclose(f)) ok=false;
+    ok=ok&&MoveFileExA(t,g_own,MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH); Log("[save] own save %s",ok?"written":"could NOT be written"); return ok; }
+static int OwnSize(){ WIN32_FILE_ATTRIBUTE_DATA a; return GetFileAttributesExA(g_own,GetFileExInfoStandard,&a)?(int)a.nFileSizeLow:0; }
+template<class R,class... A> static R Real(int slot,A... a){ return ((R(*)(void*,A...))(*(void***)g_store->real)[slot])(g_store->real,a...); }
+static bool cWrite(Cloud*,const char* n,const void* d,int k){ return IsSave(n)?OwnWrite(d,k):Real<bool>(0,n,d,k); }
+static int cRead(Cloud*,const char* n,void* d,int k){ return IsSave(n)?OwnRead(d,k):Real<int>(1,n,d,k); }
+static bool cDelete(Cloud*,const char* n){ return IsSave(n)?DeleteFileA(g_own)!=0:Real<bool>(6,n); }
+static bool cExists(Cloud*,const char* n){ return IsSave(n)?OwnSize()>0:Real<bool>(13,n); }
+static int cSize(Cloud*,const char* n){ return IsSave(n)?OwnSize():Real<int>(15,n); }
+// Test copies never see the real cloud: theirs is the SAVE.BIN in their folder, and a write to it would be a fault.
+static FILE* TestMain(){ char f[MAX_PATH]; sprintf_s(f,"%s\\Annapurna Interactive\\Journey\\Steam\\SAVE.BIN",g_save); return _fsopen(f,"rb",_SH_DENYNO); }
+static bool tWrite(void*,const char* n,const void*,int){ Log("[save] FAULT: write to the player's own save (%s)",n); return false; }
+static int tRead(void*,const char*,void* d,int k){ FILE* f=TestMain(); if(!f) return 0; int n=(int)fread(d,1,k,f); fclose(f); return n; }
+static bool tExists(void*,const char*){ FILE* f=TestMain(); if(f) fclose(f); return f!=0; }
+static int tSize(void*,const char*){ static BYTE b[0x10000]; return tRead(0,0,b,sizeof b); }
+static long long tNone(void*){ return 0; }
+static void* OwnStore(void* real){
+    if(g_store) return g_store; if(!real) return 0; void** v; g_store=(Cloud*)WrapInterface(real,64,&v); v[0]=(void*)cWrite; v[1]=(void*)cRead; v[6]=(void*)cDelete; v[13]=(void*)cExists; v[15]=(void*)cSize;
+    if(OwnSize()>0){ Log("[save] own save in use"); return g_store; }
+    static BYTE b[0x10000]; int n=Real<bool>(13,"SAVE.BIN")?Real<int>(15,"SAVE.BIN"):0; if(n<=0||n>(int)sizeof b){ Log("[save] no save to begin from"); return g_store; }
+    if(Real<int>(1,"SAVE.BIN",(void*)b,n)==n&&OwnWrite(b,n)) Log("[save] own save begins as a copy of the player's save"); return g_store; }
+static bool OwnFolder(){ // before the game can ask for its save
+    char* n; GetModuleFileNameA(0,g_own,sizeof g_own); n=strrchr(g_own,'\\'); if(!n) return false; strcpy_s(n+1,sizeof g_own-(n+1-g_own),"JourneyTogetherSave");
+    CreateDirectoryA(g_own,0); DWORD a=GetFileAttributesA(g_own); char t[MAX_PATH]; sprintf_s(t,"%s\\write%d.tmp",g_own,g_inst); FILE* f=_fsopen(t,"wb",_SH_DENYNO); if(f){ fclose(f); DeleteFileA(t); }
+    size_t k=strlen(g_own); if(g_inst) sprintf_s(g_own+k,sizeof g_own-k,"\\SAVE%d.BIN",g_inst); else strcpy_s(g_own+k,sizeof g_own-k,"\\SAVE.BIN");
+    return f&&a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_DIRECTORY); }
+static FILE* (*rFopen)(const char*,const char*);
+static FILE* hFopen(const char* n,const char* mode){
+    static const char end[]="\\Annapurna Interactive\\Journey\\Steam\\SAVE.BIN"; size_t k=n?strlen(n):0, e=sizeof end-1;
+    if(k<e||_stricmp(n+k-e,end)) return rFopen(n,mode);
+    if(mode&&mode[0]=='r'&&!strchr(mode,'+')&&OwnSize()<=0){ // no cloud save to begin from: the local one
+        static BYTE b[0x10000]; FILE* f=rFopen(n,"rb"); int got=f?(int)fread(b,1,sizeof b,f):0; if(f) fclose(f); if(got>0&&got<(int)sizeof b&&OwnWrite(b,got)) Log("[save] own save begins as a copy of the player's local save"); }
+    Log("[save] own save opened, cloud off (%s)",mode?mode:""); return rFopen(g_own,mode); }
+static bool tOn(void*){ return true; }
+static bool tQuota(void*,uint64_t* total,uint64_t* left){ *total=*left=1<<30; return true; }
+static void* TestCloud(){ static void* vt[64]; static void** self=vt; for(auto& x:vt) x=(void*)tNone; vt[0]=(void*)tWrite; vt[1]=(void*)tRead; vt[13]=(void*)tExists; vt[15]=(void*)tSize; if(g_inst&1){ vt[20]=(void*)tQuota; vt[21]=(void*)tOn; vt[22]=(void*)tOn; } /* cloud on in copies 1 and 3, off in 2 and 4 */ return &self; }
 static const char* NameOf(uint64_t id){ if(!g_names) return ""; void** v=*(void***)g_names; return id==party::Self()?((const char*(*)(void*))v[0])(g_names):((const char*(*)(void*,uint64_t))v[7])(g_names,id); }
 static void OverlayInvite(uint64_t lobby){
     auto f=(void(*)(void*,uint64_t))GetProcAddress(GetModuleHandleA("steam_api64.dll"),"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
@@ -49,8 +92,8 @@ static void* hContextInit(void* p){
     void** c=(void**)rContextInit(p); if(!c||!c[1]||!c[2]||!c[4]||!c[8]) return c;
     if(!party::Ready()||c[4]!=party::Matchmaking()){ // fields follow CSteamAPIContext of this SDK
         g_friends=c[2]; g_utils=c[3];
-        if(g_inst){ c[1]=local::WrapUser(c[1]); c[2]=local::WrapFriends(c[2]); c[4]=local::Matchmaking(); c[5]=local::WrapStats(c[5]); c[8]=local::Networking(); c[9]=0; } // no cloud saves
-        g_names=c[2];
+        if(g_inst){ c[1]=local::WrapUser(c[1]); c[2]=local::WrapFriends(c[2]); c[4]=local::Matchmaking(); c[5]=local::WrapStats(c[5]); c[8]=local::Networking(); c[9]=TestCloud(); }
+        c[9]=OwnStore(c[9]); g_names=c[2];
         party::Init({c[4],c[8],c[1],regCb,unregCb,regRes,unregRes,g_inst?local::Invite:OverlayInvite});
         c[4]=party::Matchmaking(); c[8]=party::Networking();
         Log("[mod] Steam interfaces replaced"); }
@@ -120,11 +163,13 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
         g_log=_fsopen(log,"w",_SH_DENYNO);
         if(!g_log||GetFileAttributesA(g_save)==INVALID_FILE_ATTRIBUTES){ MessageBoxA(0,"JT_DIR is wrong; use mod\\run.ps1","JourneyTogether",0); return FALSE; }
         if(!local::Init(g_inst)) { MessageBoxA(0,"Local test mode failed to start","JourneyTogether",0); return FALSE; } }
-    const char* st="steam_api64.dll"; bool ok=true;
+    strcpy_s(g_dir,dir); const char* st="steam_api64.dll"; bool ok=true;
     ok&=Patch(st,"SteamInternal_ContextInit",hContextInit,(void**)&rContextInit);
     ok&=Patch(st,"SteamAPI_RegisterCallback",hRegCb,(void**)&rRegCb); ok&=Patch(st,"SteamAPI_UnregisterCallback",hUnregCb,(void**)&rUnregCb);
     ok&=Patch(st,"SteamAPI_RegisterCallResult",hRegRes,(void**)&rRegRes); ok&=Patch(st,"SteamAPI_UnregisterCallResult",hUnregRes,(void**)&rUnregRes);
     ok&=Patch(st,"SteamAPI_RunCallbacks",hRun,(void**)&rRun);
+    ok&=Patch("api-ms-win-crt-stdio-l1-1-0.dll","fopen",hFopen,(void**)&rFopen);
+    if(ok&&!OwnFolder()){ MessageBoxA(0,"The folder JourneyTogetherSave next to Journey.exe cannot be written to.\nThe mod keeps its own save there.","JourneyTogether",0); return FALSE; }
     if(g_inst){
     ok&=Patch("KERNEL32.dll","CreateMutexA",hMutex,(void**)&rMutex); ok&=Patch("SHELL32.dll","SHGetSpecialFolderPathA",hFolder,(void**)&rFolder);
     ok&=Patch("KERNEL32.dll","GetProcAddress",hProc,(void**)&rProc);
@@ -134,8 +179,8 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
     if(g_inst&&nm[0]) Log("[menu] off for this test"); else if(ok&&!menu::Install(Patch)) Log("[menu] unavailable");
     if(!ok){ MessageBoxA(0,"Unsupported Journey.exe","JourneyTogether",0); return FALSE; } // never fall back to real saves
     char gd[4]=""; GetEnvironmentVariableA("JT_GUARD",gd,4); if(g_inst&&gd[0]) multi::GuardHeap();
-    if(g_inst) multi::WatchCrashes();
+    multi::WatchCrashes();
 #ifndef JT_TWO
-    char no[4]=""; GetEnvironmentVariableA("JT_NOMULTI",no,4); if(g_inst&&no[0]) Log("[multi] off for this test"); else if(!multi::Install()) Log("[multi] unavailable");
+    char no[4]=""; GetEnvironmentVariableA("JT_NOMULTI",no,4); if(g_inst&&no[0]) Log("[multi] off for this test"); else if(!multi::Install()){ Log("[multi] unavailable"); MessageBoxA(0,"This version of Journey.exe is not supported by the four-player mod.\nRun uninstall.bat to play without it.","JourneyTogether",0); return FALSE; } // half installed is worse than not at all
 #endif
     if(g_inst) HookLog(); if(!InstallConsole(dir,g_inst)) Log("[mod] console unavailable"); Log("[mod] loaded, copy %d",g_inst); return TRUE; }

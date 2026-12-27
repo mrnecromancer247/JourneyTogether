@@ -31,11 +31,11 @@ static const char* KEY="journeytogether";
 #ifdef JT_TWO                                     // the two-player build (build.bat two); the versions never mix
 static const char* VER="two-2"; static const int LIMIT=2;
 #else
-static const char* VER="2"; static const int LIMIT=4;
+static const char* VER="3"; static const int LIMIT=4;
 #endif
 
 static u64 g_self, g_party, g_peer;               // g_peer: the one member the game itself is linked to
-struct Mate{ u64 id, partner; ULONGLONG heard, odd; bool in; }; static std::vector<Mate> g_members; // the others in the party
+struct Mate{ u64 id, partner; ULONGLONG heard, odd; bool in; int level=-1; bool still=false, onWay=false; ULONGLONG moved=0; float spot[3]={}; }; static std::vector<Mate> g_members; // the others in the party
 static std::deque<std::pair<std::string,u64>> g_news; void party::Say(const char* t,u64 who){ g_news.push_back({t,who}); }
 bool party::TakeNotice(std::string* t,u64* who){ if(g_news.empty()) return false; *t=g_news.front().first; *who=g_news.front().second; g_news.pop_front(); return true; }
 static Mate* Find(u64 id){ for(auto& m:g_members) if(m.id==id) return &m; return 0; }
@@ -51,6 +51,7 @@ struct Msg{ u64 user; std::vector<u8> d; }; static std::vector<Msg> g_chat;
 static ULONGLONG g_beat;
 struct Ev{ int id; u8 d[48]; }; static std::deque<Ev> g_events;
 struct Pend{ CCallbackBase* cb; u64 call; Ev ev; }; static std::vector<Pend> g_results; static u64 g_call=0x9A57000000000000ull;
+static int g_level=-1; static ULONGLONG g_besideAt; static u64 g_host,g_asked,g_beside; static bool g_still; static float g_spot[3];   // g_host: whose level we still have to go to after joining; g_asked: who sent the invite
 static std::vector<std::pair<int,CCallbackBase*>> g_cbs;
 
 template<class T> static Ev MakeEv(int id,const T& v){ Ev e={id}; memcpy(e.d,&v,sizeof v); return e; }
@@ -64,7 +65,7 @@ static bool IsDial(const void* d,size_t n){ static const u32 sig[3]={0xfa57edd1,
 enum { cState=1, cChat=2, cBye=3 };
 static void CtrlTo(u64 to,u8 type,const void* d=0,int n=0){ std::vector<u8> b(1+n); b[0]=type; if(n) memcpy(&b[1],d,n); Call<bool>(S.net,netSend,to,(const void*)b.data(),(u32)b.size(),2,CTRL); }
 static void Ctrl(u8 type,const void* d=0,int n=0){ if(g_peer) CtrlTo(g_peer,type,d,n); }
-static void SendState(){ u8 b[9]; b[0]=g_in; memcpy(b+1,&g_peer,8); for(auto& m:g_members) CtrlTo(m.id,cState,b,9); g_beat=GetTickCount64(); }
+static void SendState(){ u8 b[23]; b[0]=g_in; memcpy(b+1,&g_peer,8); b[9]=(u8)(g_host?-1:g_level); b[10]=g_beside?2:g_still; /* 2: on the way to somebody ourselves */ memcpy(b+11,g_spot,12); for(auto& m:g_members) CtrlTo(m.id,cState,b,23); g_beat=GetTickCount64(); }
 static void Announce(){ // tell the game that the friend entered or left its room
     bool both=g_in&&g_peerIn; if(both==g_announced) return; g_announced=both; Log("[room] friend %s (me %d)",both?"entered":"left",g_in); if(!g_in) return;
     LobbyChatUpdate u={ROOM,g_peer,g_peer,(u32)(both?1:2)}; g_events.push_back(MakeEv(506,u)); }
@@ -97,7 +98,7 @@ struct Result : CCallbackBase { // our own create/join requests
             Call<bool>(S.mm,mmSetData,r->lobby,KEY,VER); Enter(r->lobby); if(g_wantInvite){ g_wantInvite=false; S.invite(g_party); } }
         else { auto r=(LobbyEnter*)p; if(fail||r->response!=1){ Log("[party] join failed (%d)",fail?-1:(int)r->response); party::Say(!fail&&r->response==4?"That party is full":"Could not join the party"); return; }
             const char* v=Call<const char*>(S.mm,mmGetData,r->lobby,KEY); if(strcmp(v,VER)){ Log("[party] not a compatible party ('%s')",v); party::Say("Could not join: different mod version"); Call<void>(S.mm,mmLeave,r->lobby); return; }
-            Enter(r->lobby); party::Say("You joined the party"); } } };
+            Enter(r->lobby); party::Say("You joined the party"); g_host=g_asked; if(!Find(g_host)){ g_host=0; Call<u64*>(S.mm,mmOwner,&g_host,r->lobby); } if(g_host==g_self) g_host=0; Log("[party] going to the level of %llu",g_host); } } };
 static Result g_create, g_join;
 
 struct RawCb : CCallbackBase { // everything Steam reports passes here before the game sees it
@@ -106,7 +107,7 @@ struct RawCb : CCallbackBase { // everything Steam reports passes here before th
     void Run(void* p,bool,u64) override { Run(p); }
     void Run(void* p) override { u64 who=*(u64*)p; bool on=g_party!=0;
         switch(id){
-        case 333: Log("[party] invite accepted, lobby %llx",who); party::Join(who); return;
+        case 333: Log("[party] invite accepted, lobby %llx",who); party::Join(who,((JoinRequested*)p)->from); return;
         case 505: if(who==g_party||on) return; break;
         case 506: if(on&&who==g_party){ RefreshMembers(); return; } if(on) return; break;
         case 507: if(on) return; break;
@@ -189,21 +190,28 @@ static bool AnyHeard(){ for(auto& m:g_members) if(m.heard) return true; return f
 const wchar_t* party::Status(){ return !g_party?L"":g_members.empty()?L" \x2014 waiting for a friend":!AnyHeard()?L" \x2014 connecting\x2026":g_members.size()==3?L" \x2014 party of 4":g_members.size()==2?L" \x2014 party of 3":g_connected?L" \x2014 together with a friend":L" \x2014 friend is in the party"; }
 
 void party::Leave(){ if(!g_party) return; Log("[party] leaving"); u64 l=g_party; SetPeer(0); g_former.clear(); for(auto& m:g_members){ Call<bool>(S.net,netClose,m.id); g_former.push_back({m.id,GetTickCount64()+10000}); } g_members.clear();
-    g_party=0; g_in=g_peerIn=g_announced=false; g_hangUp=true; g_events.clear(); Say("You left the party"); Call<void>(S.mm,mmLeave,l); }
+    g_host=g_beside=0; g_party=0; g_in=g_peerIn=g_announced=false; g_hangUp=true; g_events.clear(); Say("You left the party"); Call<void>(S.mm,mmLeave,l); }
 void party::Invite(){ if(!g_ready||g_joining) return; if(g_party){ S.invite(g_party); return; }
     DropGameLobby(); g_joining=g_wantInvite=true; u64 h=Call<u64>(S.mm,mmCreate,1/*friends only*/,LIMIT); S.regRes(&g_create,h); }
-void party::Join(u64 l){ if(!g_ready||g_joining||!l||l==g_party) return; Leave(); DropGameLobby(); g_joining=true; u64 h=Call<u64>(S.mm,mmJoin,l); S.regRes(&g_join,h); }
+void party::SetLevel(int l){ if(l==g_level) return; g_level=l; Log("[party] my level is %d",l); if(g_party) SendState(); }
+int party::PullTo(){ if(!g_party||!g_host) return -1; Mate* m=Find(g_host); if(!m){ g_host=0; return -1; } if(!m->heard||m->level<0||m->level>7) return -1; // the host is in the menu, loading or in the credits: wait
+    if(m->level==g_level){ g_beside=g_host; g_besideAt=GetTickCount64(); g_host=0; Log("[party] on the level of the host"); return -1; } return m->level; }
+void party::SetSpot(const float* p){ bool on=p!=0; if(on) memcpy(g_spot,p,12); if(on!=g_still){ g_still=on; if(g_party) SendState(); } }
+bool party::SpotOfHost(float* p){ if(!g_party||!g_beside) return false; Mate* m=Find(g_beside); if(!m){ g_beside=0; return false; } if(!m->still||GetTickCount64()-m->moved<1500||m->level<0||m->level!=g_level) return false; memcpy(p,m->spot,12); return true; }
+void party::AtHost(){ g_beside=0; if(g_party) SendState(); }
+uint64_t party::HostToReach(){ if(g_beside&&GetTickCount64()-g_besideAt>60000){ Log("[party] no way to the host for a minute"); g_beside=0; } Mate* m=Find(g_beside); return m&&GetTickCount64()-m->moved>1500&&m->level==g_level?g_beside:0; } // no surprise jump minutes later
+void party::Join(u64 l,u64 host){ if(!g_ready||g_joining||!l||l==g_party) return; Leave(); g_asked=host; DropGameLobby(); g_joining=true; u64 h=Call<u64>(S.mm,mmJoin,l); S.regRes(&g_join,h); }
 
 void party::Pump(){
     if(!g_ready) return;
     static bool cold; if(!cold){ cold=true; const char* c=strstr(GetCommandLineA(),"+connect_lobby "); // started from an invite
         if(c){ u64 l=_strtoui64(c+15,0,10); Log("[party] started by invite, lobby %llx",l); Join(l); } }
     if(g_party){
-        if(!g_members.empty()&&GetTickCount64()-g_beat>1000) SendState();
+        bool coming=false; for(auto& m:g_members) if(m.onWay) coming=true; if(!g_members.empty()&&GetTickCount64()-g_beat>(coming?150u:1000u)) SendState(); // somebody on the way needs our place fresh
         u32 n;
         while(Call<bool>(S.net,netAvail,&n,CTRL)){ std::vector<u8> b(n?n:1); u64 from=0; u32 got=0; if(!Call<bool>(S.net,netRead,(void*)b.data(),n,&got,&from,CTRL)) break;
             Mate* m=Find(from); if(!m||!got) continue; if(!m->heard) Log("[party] link to friend %llu is up",from); m->heard=GetTickCount64();
-            if(b[0]==cState&&got>=10){ m->in=b[1]!=0; memcpy(&m->partner,&b[2],8); if(from==g_peer){ g_peerIn=m->in; Announce(); } }
+            if(b[0]==cState&&got>=10){ m->in=b[1]!=0; memcpy(&m->partner,&b[2],8); m->level=got>10&&b[10]<9?b[10]:-1; m->still=got>23&&b[11]==1; m->onWay=got>11&&b[11]==2; if(m->onWay||m->level<0) m->moved=GetTickCount64(); if(m->still){ memcpy(m->spot,&b[12],12); for(float f:m->spot) if(!(f>-1e5f&&f<1e5f)) m->still=false; } if(from==g_peer){ g_peerIn=m->in; Announce(); } }
             else if(from!=g_peer) continue;
             else if(b[0]==cChat){ if(g_in) AddChat(from,&b[1],got-1); }
             else if(b[0]==cBye&&g_connected){ Log("[party] friend hung up"); EndCall(false); g_hangUp=true; } }

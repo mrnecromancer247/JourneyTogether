@@ -1,7 +1,7 @@
 """check4.py [seconds]: for every running test copy compare where the others are with where they really are."""
 import ctypes,re,struct,sys,time,subprocess
 k=ctypes.WinDLL('kernel32'); k.OpenProcess.restype=ctypes.c_void_p; k.ReadProcessMemory.argtypes=[ctypes.c_void_p]*3+[ctypes.c_size_t,ctypes.c_void_p]
-out=subprocess.run(['powershell','-Command',"Get-Process | ? {$_.ProcessName -like 'Journey.exe*'} | sort StartTime | % {$_.Id}"],capture_output=True,text=True).stdout.split()
+out=subprocess.run(['powershell','-Command',"Get-Process | ? {$_.ProcessName -like 'Journey*'} | sort StartTime | % {$_.Id}"],capture_output=True,text=True).stdout.split()
 R='D:/DEV/JourneyTogether/runtime/journey%d.log'; ID=76561200079896577
 class C: pass
 cs=[]
