@@ -50,7 +50,7 @@ static void* Keeping(void* hook){
 struct Stream { int bit, pad; u8 *cur, *start; u32 size, write; int b2, p2; u8 *c2, *s2; u32 z2, w2; };
 static Stream Open(u8* buf,u32 n,bool write){ Stream s={0,0,buf,buf,n,(u32)write,0,0,0,0,0,1}; return s; }
 static u32 Used(const Stream& s){ return (u32)(s.cur-s.start)+(s.bit>0); }
-enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6 };
+enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6, mLeave=7 };
 #pragma pack(push,1)
 struct Head { u8 type, epoch; u16 seq; int level; };
 #pragma pack(pop)
@@ -82,7 +82,7 @@ static void SendTrigger(u8* trig,u8* game){ // replaces 0x155710: tell the other
     u8* m=P(game,0x180); if(m[0x11db4]){ u64 ev[3]={1,*(u16*)(trig+0x10),0}; Fn<bool>(0x10ba80,m+0x4870,(void*)ev); }
     if(!g_loaded) return; struct { Head h; u16 i; } t; t.h=MakeHead(mTrigger,game); t.i=*(u16*)(trig+0x10); ToExtras(game,&t,sizeof(Head)+2); }
 
-static void SatIn(u64 who,bool sat);
+static void SatIn(u8* game,u64 who,int sat); static void LeaveIn(u8* game,u64 who,const u8* p);
 static Slot* SlotOf(u64 who){ for(auto& s:g_s) if(s.who==who) return &s; return 0; }
 static void AssignSlots(u8* barn){
     u64 f[3]; int n=party::Friends(f); auto want=[&](u64 w){ for(int i=0;i<n;i++) if(f[i]==w) return !Linked(barn,w); return false; };
@@ -120,7 +120,8 @@ static void Receive(u8* game){
             Fn<bool>(0x117600,s->sh+0x60,&st); Fn<bool>(0xa1660,s->sh+0x28d30,&st); *(int*)(s->sh+0x64)=h.level; s->seq=h.seq; s->have=true; s->last=GetTickCount64(); *(float*)(s->sh+0x28dc4)=0; }
         else if(h.type==mVars){ if(here&&g_vars.size()&&g_varLevel==h.level) TakeVars(game,p,b+n); }
         else if(h.type==mAim&&here&&n==sizeof h+12){ u32 id=*(u32*)p; u64 who=*(u64*)(p+4); if(id&HIT) HitIn(id&~HIT,who); else AimIn(id,who); }
-        else if(h.type==mSat&&n==sizeof h+1) SatIn(from,p[0]&&h.level==*(int*)(barn+0x14));
+        else if(h.type==mSat&&n==sizeof h+1) SatIn(game,from,h.level==*(int*)(barn+0x14)?p[0]:0);
+        else if(h.type==mLeave&&n==sizeof h+10&&h.level==*(int*)(barn+0x14)) LeaveIn(game,from,p);
         else if(h.type==mSong&&here&&n==sizeof h+44){ Slot* s=SlotOf(from); if(s&&s->shown) SongIn(game,s,p); }
         else if(h.type==mTrigger&&here&&n>=sizeof h+2){ u32 i=*(u16*)p; u8* tb=P(game,0x258); if(i<*(u32*)(tb+0x4008)){ u8* t=*(u8**)(tb+8+i*8); bool skip=t&&AboutPartner(t); Log("[multi] event %u from %llu%s",i,from,skip?", about another pair":""); if(t&&!skip) ((void(*)(void*))(*(void***)t)[15])(t); } } } }
 // The game's farewell scene (RemoteDisconnectModule): a partner who has gone sits down and fades, and until that ends the
@@ -182,8 +183,8 @@ static void Load(void* d,void* a,void* b,void* c,void* e,void* f,const char* mes
     for(auto& s:g_s) if(s.d){ Fn<void>(0xa32c0,(void*)s.d,a,b,c,e,f,mesh,g,h,remote); s.shown=s.have=false; }
     g_loaded=true; Log("[multi] extra players loaded"); }
 static void ForgetGuards();
-static void ForgetSeats();
-static void Unload(void* d,void* m){ Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ForgetGuards(); ForgetSeats(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
+static void ForgetSeats(); static void ForgetExit();
+static void Unload(void* d,void* m){ Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
 // What the level start-up object (0x173590) does for the built-in remote: outfit, skeleton, scale, "ready" flag.
 static void Dress(u8* d,u8* like,u8* game){
     *(u32*)(d+0x1430)=*(u32*)(like+0x1430); u8* o=P(like,0x2238); if(!o||!like[0x1479]||(P(d,0x2238)==o&&d[0x1479])) return;
@@ -223,11 +224,19 @@ static void Update(u8* barn,u8* game){
 static void UpdateData(u8* barn,u8* game){ POINT("before data"); Fn<void>(0x118690,barn,game); POINT("after own data"); if(!g_loaded) return;
     for(auto& s:g_s) if(s.shown){ u8* real=P(game,0x1a8); memcpy(g_push,real,0x10); *(u32*)(g_push+0xf10)=0; *(u8**)(game+0x1a8)=g_push; Fn<void>(0xa6350,(void*)s.d,(void*)game,(void*)(s.sh+0x90),(u8)1); *(u8**)(game+0x1a8)=real; MergePush(real); POINT("after extra data"); } }
 static void WearBody(u8* game,u8* d);
+// The symbol on the chest: its brightness is softFadeoutRate * (how far the scene lies behind it + depthExtra), cut to 0..1. The game has 1 and 1, which lifts
+// the symbol out of the robe but also shows it through anybody up to a metre in front. Shorter and steeper: as bright on the robe, gone behind a neighbour.
+static const float LIFT=.35f, FADE=1/.3f;
+static void Emblem(u8* d){ for(int at:{0x860,0xf00}){ u8* m=P(d,at); m=m?P(m,0x10):0; if(!m) continue; void* v=(void*)P(m,0x18);
+    if(float* z=Fn<float*>(0x273a00,v,(const char*)(B+0x5dfaf8))) *z=LIFT; if(float* z=Fn<float*>(0x273a00,v,(const char*)(B+0x5cf770))) *z=FADE; } }
+static bool PatchLift(){ // the game writes 1 for me and its own partner just before drawing
+    const u32 at[]={0x1177ca,0x1177fa,0x1178fc,0x11792c}; static const u8 was[6]={0xc7,0,0,0,0x80,0x3f}; for(u32 a:at) if(memcmp(B+a,was,6)){ Log("[multi] unexpected code at %x",a); return true; }
+    for(u32 a:at){ DWORD o; VirtualProtect(B+a+2,4,PAGE_EXECUTE_READWRITE,&o); *(float*)(B+a+2)=LIFT; VirtualProtect(B+a+2,4,o,&o); FlushInstructionCache(GetCurrentProcess(),B+a,6); } return true; }
 static void Render(u8* barn,u8* ctx){
-    POINT("before render"); if(g_loaded&&g_game&&(barn[0xa2]||barn[0xa4])&&barn[REMOTE+0x1479]) WearBody(g_game,barn+REMOTE); Fn<void>(0x117790,barn,ctx); POINT("after own render"); if(!g_loaded) return;
+    POINT("before render"); if(g_loaded&&g_game&&(barn[0xa2]||barn[0xa4])&&barn[REMOTE+0x1479]) WearBody(g_game,barn+REMOTE); Emblem(barn+LOCAL); Emblem(barn+REMOTE); Fn<void>(0x117790,barn,ctx); POINT("after own render"); if(!g_loaded) return;
     for(auto& s:g_s) if(s.shown){ u8* d=s.d; // the remote half of 0x117790
         if(g_game) WearBody(g_game,d);
-        for(int at:{0x860,0xf00}){ u8* m=P(d,at); m=m?P(m,0x10):0; float* z=m?Fn<float*>(0x273a00,(void*)P(m,0x18),(const char*)(B+0x5dfaf8)):0; if(z) *z=1; } // "depthExtra": lifts the symbols on the chest out of the robe
+        Emblem(d);
         Fn<void>(0x274d70,(void*)(d+0x830)); Fn<void>(0x274d70,(void*)(d+0xed0));
         Fn<void>(0x274d70,(void*)(d+0x1e0)); Fn<void>(0x263aa0,(void*)(d+0x160),*(void**)(ctx+0x18));
         if(d[0xd40]) Fn<void>(0x263aa0,(void*)(d+0x7b0),*(void**)(ctx+0x60)); if(d[0x13e0]) Fn<void>(0x263aa0,(void*)(d+0xe50),*(void**)(ctx+0x60)); } }
@@ -345,42 +354,68 @@ template<u32 F> static void AsParty(void* m,u8* game){ u8* barn=P(game,0x1e0); u
 // host and one for the partner. With more travellers every pair would sit down inside the other one, so places are given out by id over
 // the whole party: the first two get the game's own, the next two the ends of the same row, or the middle where the two are far apart.
 static bool AtAltar(u8* t){ return t[0xc1]&&P(t,0xd8)&&*(u64*)(P(t,0xd8)+0x10); } // of all marked places only the altar's starts something once I am there
+static const float ROOM=.95f; // between neighbours when there are three or more: the game's 0.6..0.7 m makes them push one another
+static float g_spawn[3]; // where the level begins
+static const float BEHIND=1.6f; // the mountain begins in a gorge only two can walk abreast in: the third and fourth go behind the first two
+static bool Mountain(u8* game){ return !strcmp((const char*)(game+0x1c02f0),"Level_Mountain"); }
 static u8* Seat(u8* t,float* pos,bool pair,bool host){
     if(g_loaded&&AtAltar(t)&&P(t,0x98)&&!P(t,0xa0)){ // the first level has one place for everybody: a row beside it, ordered by id
         u64 f[3]; int c=party::Friends(f),rank=0; for(int i=0;i<c;i++) rank+=f[i]<party::Self(); u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!c) return own;
-        __declspec(align(16)) static u8 row[0x80]; memcpy(row,own,0x80); float* p=(float*)(row+0x10),*q=(float*)(row+0x20),side=(rank-c*.5f)*.68f;
+        __declspec(align(16)) static u8 row[0x80]; memcpy(row,own,0x80); float* p=(float*)(row+0x10),*q=(float*)(row+0x20),side=(rank-c*.5f)*(c>1?ROOM:.68f);
         p[0]+=side*(1-2*(q[1]*q[1]+q[2]*q[2])); p[2]+=side*2*(q[0]*q[2]-q[3]*q[1]); g_seated=GetTickCount64(); Log("[multi] altar place %d of %d: %.1f %.1f %.1f",rank+1,c+1,p[0],p[1],p[2]); return row; }
     u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!g_loaded||!P(t,0xa0)||!P(t,0x98)) return own;
     if(t[0xc1]) g_seated=GetTickCount64(); bool local=t[0xc1]!=0; u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate,f[3]; int c=party::Friends(f),rank=party::Self()<who; bool known=local&&!Linked(barn,mate);
     for(int i=0;i<c;i++){ rank+=f[i]<who; known|=f[i]==mate; } if(!c||!known) return own; // numbered over the whole party, not only those already here: people enter a level one after another, and each must still get a place of their own
     u8* a=Fn<u8*>(0x16ff10,t,pos,true,local),*b=Fn<u8*>(0x16ff10,t,pos,true,!local); float* pa=(float*)(a+0x10),*pb=(float*)(b+0x10),d[3],len=0;
     for(int i=0;i<3;i++){ d[i]=pb[i]-pa[i]; len+=d[i]*d[i]; } if(len<0.01f) return own; float k=len<2.6f||!strcmp((const char*)(g_game+0x1c02f0),"Level_Summit")?-1.f:1.f/3; // the lift-off: 2 m apart, no room in between
-    __declspec(align(16)) static u8 copy[2][0x80]; u8* m=copy[local]; memcpy(m,rank&1?b:a,0x80); float* p=(float*)(m+0x10); if(rank>1) for(int i=0;i<3;i++) p[i]+=rank&1?-d[i]*k:d[i]*k;
+    __declspec(align(16)) static u8 copy[2][0x80]; u8* m=copy[local]; memcpy(m,rank&1?b:a,0x80); float* p=(float*)(m+0x10);
+    float wx=p[0]-g_spawn[0],wz=p[2]-g_spawn[2],way=sqrtf(wx*wx+wz*wz); bool gorge=Mountain(g_game)&&c>1&&way>3&&way<30; if(gorge&&rank>1){ p[0]-=wx/way*BEHIND; p[2]-=wz/way*BEHIND; }
+    if(rank>1&&!gorge) for(int i=0;i<3;i++) p[i]+=rank&1?-d[i]*k:d[i]*k;
+    float want=k<0?ROOM:ROOM*c; if(c>1&&!gorge&&len<want*want){ float w=want/sqrtf(len); 
+        for(int i=0;i<3;i+=2){ float mid=(pa[i]+pb[i])/2; p[i]=mid+(p[i]-mid)*w; } }
     Log("[multi] place %d for %s: %.1f %.1f %.1f",rank+1,local?"me":"the partner",p[0],p[1],p[2]); return m; }
 // The altar waits for everybody. Being seated starts a list: sit down, and (some seconds later) the vision, after which the gate opens; from the
 // second level on the list hides inside a Branch. Sitting down happens at once, the rest is kept back until the whole party in this level sits.
 static float g_aside; // how far from the first level's starting spot I have been put
 static bool g_sat; static std::vector<u8*> g_held,g_inBranch; static std::map<u64,ULONGLONG> g_satAt;
-static void ForgetSeats(){ g_sat=false; g_aside=0; g_held.clear(); g_inBranch.clear(); g_satAt.clear(); }
-static void SatIn(u64 who,bool sat){ if(sat) g_satAt[who]=GetTickCount64(); else g_satAt.erase(who); }
+static u8* g_ring; static ULONGLONG g_satSince, g_rose; static bool g_rising, g_letGo; static std::vector<u8*> g_bound; // g_ring: the zone that seated me; g_bound: elements that hold my controls
+static void ForgetSeats(){ g_sat=g_rising=g_letGo=false; g_aside=0; g_ring=0; g_rose=0; g_held.clear(); g_inBranch.clear(); g_satAt.clear(); g_bound.clear(); }
 static bool Updates(u8* e,u32 rva){ return *(void**)(*(u8**)e+0x10)==(void*)(B+rva); } // the kind of an element, by its own function
 static int Standing(u8* game){ // how many of the party are in my level and not seated yet
     u8* barn=P(game,0x1e0); int lv=*(int*)(barn+0x14),n=0; ULONGLONG now=GetTickCount64(); u64 f[3]; int c=party::Friends(f);
     for(int i=0;i<c;i++){ bool in=false; if(Linked(barn,f[i])) in=*(int*)(barn+0x64)==lv; else if(Slot* s=SlotOf(f[i])) in=s->have&&now-s->last<5000&&*(int*)(s->sh+0x64)==lv;
         auto a=g_satAt.find(f[i]); if(in&&(a==g_satAt.end()||now-a->second>4000)) n++; } return n; }
+static void TellSeat(u8* game,u8 how){ // 0 = not seated, 1 = seated, 2 = everybody sits, the vision begins
+    u8 b[sizeof(Head)+1]; Head h=MakeHead(mSat,game); memcpy(b,&h,sizeof h); b[sizeof h]=how; u64 f[3]; int c=party::Friends(f); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true); }
+static void Begin(){ if(g_held.empty()) return; std::vector<u8*> go; go.swap(g_held); Log("[multi] everybody sits: the vision begins"); for(u8* e:go) (*(void(***)(void*))e)[5](e); }
+// While others are still to come, a push of the stick makes me stand up again. What seated me is made ready to do it once more: elements are
+// started once (+0xa = may still start), and the zone (+0x62 = I am inside) reacts only after I have left it and come back.
+template<class F> static void EachStep(u8* list,int deep,F f){ if(list) for(u64 i=0;i<*(u64*)(list+0x10)&&i<16;i++){ u8* e=Fn<u8*>(0xc2bd0,(void*)(*(u8***)(list+8))[i]); if(!e) continue; f(e); if(deep&&Updates(e,0x15be60)) EachStep(P(e,0x48),deep-1,f); } }
+static void StandUp(u8* game){
+    u8* moves=P(game,0x1e0)+LOCAL+0xa390; Fn<void>(0xae650,moves); Fn<void>(0xaea60,moves,(const char*)"StopMed"); g_sat=false; g_rising=true; g_rose=GetTickCount64(); g_held.clear(); g_inBranch.clear(); g_bound.clear();
+    EachStep(P(g_ring,0x50),2,[](u8* e){ if(Updates(e,0x15be60)) e[0xa]=1; else if(Updates(e,0x16f000)&&P(e,0xd8)) EachStep(P(e,0xd8),1,[](u8* x){ if(Updates(x,0x15be60)) x[0xa]=1; }); else if(Updates(e,0x17d770)&&e[9]) g_bound.push_back(e); });
+    g_ring[9]=g_ring[0xa]=g_ring[0x62]=1; /* not +8 = "just started": that forgets that I am inside */ TellSeat(game,0); Log("[multi] standing up from the altar"); }
+static void Rise(u8* game){ // the controls come back when the movement is over
+    ULONGLONG t=GetTickCount64()-g_rose; bool busy=false; for(int i=0;i<16;i++) busy|=(P(game,0x1e0)+LOCAL)[0xa390+0x64a8+0x28*i+0x25]!=0; if(t<300||(busy&&t<4000)) return;
+    g_rising=false; for(u8* e:g_bound){ e[9]=0; *(float*)(e+0xc4)=0; } g_bound.clear(); Log("[multi] up after %llu ms",t); }
+static void SatIn(u8* game,u64 who,int sat){
+    if(sat) g_satAt[who]=GetTickCount64(); else g_satAt.erase(who); if(sat!=2) return; if(g_sat){ Begin(); return; }
+    if(!g_ring||GetTickCount64()-g_rose>4000) return; Log("[multi] the vision began as I stood up: back to my place"); // our messages crossed
+    g_rising=false; g_rose=0; g_ring[0xa]=0; EachStep(P(g_ring,0x50),0,[](u8* e){ if(e[0xa]) (*(void(***)(void*))e)[5](e); }); }
 static void Nothing(void*){}
 static u8* KeepBack(u8* e){ // hand the game an element that does nothing instead
     static void* none[32]; static struct { void** table; u8 rest[0x100]; } empty; for(auto& x:none) x=(void*)Nothing; empty.table=none; g_held.push_back(e); return (u8*)&empty; }
 static u8* AltarStep(void* o){ // one step of the list of the place I have just reached
-    u8* e=Fn<u8*>(0xc2bd0,o); if(!g_loaded||!g_game) return e; if(!g_sat) Log("[multi] seated at the altar, %d still to come",Standing(g_game)); g_sat=true;
+    u8* e=Fn<u8*>(0xc2bd0,o); if(!g_loaded||!g_game) return e; if(!g_sat) Log("[multi] seated at the altar, %d still to come",Standing(g_game)); if(!g_sat){ g_satSince=GetTickCount64(); g_letGo=false; } g_sat=true;
     if(Updates(e,0x178c30)) return e; if(!Updates(e,0x15be60)) return KeepBack(e);
     if(u8* k=P(e,0x48)) for(u64 i=0;i<*(u64*)(k+0x10)&&i<16;i++){ u8* in=Fn<u8*>(0xc2bd0,(void*)(*(u8***)(k+8))[i]); if(!Updates(in,0x178c30)) g_inBranch.push_back(in); } return e; }
 static u8* BranchStep(void* o){ u8* e=Fn<u8*>(0xc2bd0,o); auto i=std::find(g_inBranch.begin(),g_inBranch.end(),e); if(i==g_inBranch.end()) return e; g_inBranch.erase(i); return KeepBack(e); }
 static float* Where(u64 who); static void Apart(u8* game);
 static void SeatFrame(u8* game){ Apart(game);
-    if(!g_loaded||!g_sat) return; static ULONGLONG told; ULONGLONG now=GetTickCount64();
-    if(now-told>500){ told=now; u8 b[sizeof(Head)+1]; Head h=MakeHead(mSat,game); memcpy(b,&h,sizeof h); b[sizeof h]=1; u64 f[3]; int c=party::Friends(f); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true); }
-    if(g_held.empty()||Standing(game)) return; std::vector<u8*> go; go.swap(g_held); Log("[multi] everybody sits: the vision begins"); for(u8* e:go) (*(void(***)(void*))e)[5](e); }
+    if(g_loaded&&g_rising) Rise(game); if(!g_loaded||!g_sat) return; static ULONGLONG told, push; ULONGLONG now=GetTickCount64(); if(now-told>500){ told=now; TellSeat(game,1); }
+    if(g_held.empty()) return; if(!Standing(game)){ TellSeat(game,2); Begin(); return; }
+    float* stick=(float*)(P(game,0x40)+0x9f0); float pull=stick[0]*stick[0]+stick[1]*stick[1]; /* "move" from stick and keyboard together; the traveller's own copy (barn+0x30) stays 0 while seated */ if(pull<.04f) g_letGo=true;
+    if(pull<.3f||!g_letGo||!g_ring||now-g_satSince<2500) push=now; else if(now-push>200) StandUp(game); } // whoever still pushes from walking in must let go first
 // The ring of light at an altar has room for two. Its figures are the same at every altar (P_Disc of size 0.83 and 1.12, P_Beam of 0.81): they are
 // made wider while the level's figures are created, and the zone that seats a traveller grows as much.
 static const float WIDER=1.5f;
@@ -391,10 +426,24 @@ static void* Figure(void* o,void* res,const char* mesh,const char* shader,float*
 static u8* g_zone;
 static bool Seats(u8* list,int deep){ // does this list lead to an altar's place?
     if(list) for(u64 i=0;i<*(u64*)(list+0x10)&&i<16;i++){ u8* e=Fn<u8*>(0xc2bd0,(void*)(*(u8***)(list+8))[i]); if(!e) continue; if(Updates(e,0x16f000)){ if(P(e,0xd8)&&*(u64*)(P(e,0xd8)+0x10)) return true; } else if(deep&&Updates(e,0x15be60)&&Seats(P(e,0x48),deep-1)) return true; } return false; }
-static void Zone(u8* t,u8* game){ g_zone=t; Fn<void>(0x166410,t,game); g_zone=0; }
+static void Zone(u8* t,u8* game){ bool could=t[0xa]!=0; g_zone=t; Fn<void>(0x166410,t,game); g_zone=0; if(could&&!t[0xa]&&Seats(P(t,0x50),2)) g_ring=t; }
 static float ZoneFar(void* self,float* at,u8* hulls,u8* odd){
     if(g_aside&&fabsf(at[0]-g_aside-238.01f)<6&&fabsf(at[2]-150.06f)<6) at[0]-=g_aside; // leaving the starting spot (one metre wide) ends the opening scene: my own place counts as that spot
     float d=Fn<float>(0x166710,self,at,hulls,odd); return g_zone&&d<.5f&&d>-.1f&&Seats(P(g_zone,0x50),2)?d-.42f:d; }
+// Every level begins on one spot (InitLocalDude), and the marked places come seconds later or, in the Canyon, never: until then all stood
+// inside one another. So each one begins in a row across the way they face, ordered by id. The first level has its own rule below.
+static void StartSpot(u8* t,u8* game){
+    Fn<void>(0x173590,t,game); if(!g_loaded||!strcmp((const char*)(game+0x1c02f0),"Level_Graveyard")) return; u64 f[3]; int c=party::Friends(f),rank=0; if(!c) return; for(int i=0;i<c;i++) rank+=f[i]<party::Self();
+    // The order in the row is that of the places they walk to next: the third and fourth inside; on the mountain two and two.
+    bool gorge=Mountain(game)&&c>1; static const float farOff[3][4]={{.5f,-.5f},{1,-1,0},{1.5f,-1.5f,.5f,-.5f}};
+    float side=(gorge?(rank&1?-.6f:.6f):farOff[c-1][rank]*ROOM),back=gorge?(rank>1?BEHIND/2:-BEHIND/2):0; u8* d=P(P(game,0x1e0),0x18); float yaw=*(float*)(d+0x30); __declspec(align(16)) float p[4]; memcpy(p,d+0x10,16); memcpy(g_spawn,p,12);
+    p[0]+=side*cosf(yaw)-back*sinf(yaw); p[1]+=.15f; p[2]-=side*sinf(yaw)+back*cosf(yaw);
+    for(int at:{0x10,0x90,0x1bf0}) memcpy(d+at,p,16); Log("[multi] beginning in place %d of %d: %.1f %.1f %.1f",rank+1,c+1,p[0],p[1],p[2]); }
+// The Canyon begins with a ride: each traveller is tied to a moving mark, and there are two marks, for the host and for the partner of a pair.
+// Two pairs came down inside one another, so with three or more each one rides a little to the side of the mark. m = where to: place +0x10, turn +0x20.
+static void Carried(void* t,u8* d,float* m,float dt){
+    u64 f[3]; int c=g_loaded?party::Friends(f):0,rank=0; if(c<2){ Fn<void>(0x158fb0,t,d,m,dt); return; } for(int i=0;i<c;i++) rank+=f[i]<party::Self();
+    float was[3]={m[4],m[5],m[6]},*q=m+8,x=1-2*(q[1]*q[1]+q[2]*q[2]),z=2*(q[0]*q[2]-q[3]*q[1]),n=sqrtf(x*x+z*z),side=(rank-c*.5f)*ROOM; if(n>1e-3f){ m[4]+=side*x/n; m[6]+=side*z/n; } Fn<void>(0x158fb0,t,d,m,dt); memcpy(m+4,was,12); }
 // The first level begins on one spot for everybody: the others step aside, in a row beside the first.
 static void Apart(u8* game){
     if(!g_loaded||g_sat||strcmp((const char*)(game+0x1c02f0),"Level_Graveyard")) return; float* me=(float*)(P(game,0x1e0)+0xc0); if(fabsf(me[0]-238.01f)>.4f||fabsf(me[2]-150.06f)>.4f) return;
@@ -558,19 +607,43 @@ static void Beside(u8* game,ULONGLONG now,ULONGLONG calm){
 // A guest goes to the level of the friend who invited them. 0x21aa70 is the game's menu module, called every frame, also in play:
 // +0x21 the journey has begun (0: title menu); 0x403e290 = -2 fades an open menu out, title or pause, as after any choice. From the title menu we do what "Continue"
 // does (read the save into the traveller, close the menu), but with the friend's level.
+static const char* const names[]={"Graveyard","Barrens","Desert","Canyon","Cave","Ruins","Mountain","Summit","Credits"};
+// The first one who walks into the light at a level's end, or into one of the doors to the levels, takes everybody along. The game's own way
+// out is an element (ChangeLevel, 0x15c350): name +0x48, save +0x68, seconds until saving +0x6c and leaving +0x70, seconds passed +0x78.
+// The others get one of ours that does the same with their own traveller, so their progress is saved as well.
+__declspec(align(16)) static u8 g_exit[0x80]; static u8* g_ownExit; static int g_exitTo=-1; static u64 g_lead; static bool g_follow, g_playing; static ULONGLONG g_followed;
+static void ForgetExit(){ g_ownExit=0; g_exitTo=-1; g_follow=false; }
+static const char TOGETHER[]="Journeying to the Next Level Together";
+static void LeaveLevel(u8* t,u8* game){
+    if(g_follow){ t[9]=0; return; } const char* n=*(u64*)(t+0x60)>15?*(char**)(t+0x48):(char*)t+0x48; int to=-1; for(int i=0;i<9;i++) if(!strncmp(n,"Level_",6)&&!strcmp(n+6,names[i])) to=i;
+    u64 f[3]; int c=party::Friends(f); if(g_loaded&&c&&to>=0&&g_ownExit!=t&&to!=*(int*)(P(game,0x1e0)+0x14)){ g_ownExit=t; g_exitTo=to; g_lead=party::Self();
+        u8 b[sizeof(Head)+10]; Head h=MakeHead(mLeave,game); memcpy(b,&h,sizeof h); b[sizeof h]=(u8)to; b[sizeof h+1]=t[0x68]; memcpy(b+sizeof h+2,t+0x6c,8); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true);
+        Log("[multi] leaving for %s, everybody comes along",n); party::Say(TOGETHER); }
+    Fn<void>(0x15c350,t,game); }
+static void LeaveIn(u8* game,u64 who,const u8* p){
+    int to=p[0]; float when[2]; memcpy(when,p+2,8); if(!g_loaded||!g_playing||to>8||to==g_exitTo||(g_exitTo>=0&&g_lead<who)||to==*(int*)(P(game,0x1e0)+0x14)||!(when[0]>=0&&when[0]<30&&when[1]>=0&&when[1]<30)) return; // two doors at once: the lowest id decides
+    if(g_ownExit) g_ownExit[9]=0; g_ownExit=0; g_follow=true; g_followed=GetTickCount64(); g_exitTo=to; g_lead=who; memset(g_exit,0,sizeof g_exit); sprintf_s((char*)g_exit+0x48,16,"Level_%s",names[to]); *(u64*)(g_exit+0x58)=strlen((char*)g_exit+0x48); *(u64*)(g_exit+0x60)=15;
+    float leave=(std::max)(when[1],2.5f); g_exit[9]=1; g_exit[0x68]=p[1]!=0; *(float*)(g_exit+0x6c)=(std::min)((std::max)(when[0],.5f),leave-.5f); *(float*)(g_exit+0x70)=leave; Log("[multi] %llu leaves for %s, going along",who,names[to]); party::Say(TOGETHER); }
+static void Follow(u8* game){ if(!g_follow) return; if(g_exit[9]) Fn<void>(0x15c350,g_exit,game); else if(GetTickCount64()-g_followed>60000) ForgetExit(); }
+// The game remembers symbols and murals at once, but writes them to the disk only at a level's end, so leaving in the middle lost them. Here
+// the save (the mod's own) is written soon after one was found. Save data = game+0x170: murals +0x30, symbols +0x5c in each level's 0x158 bytes; the scarf grows a little later.
+static void KeepFound(u8* game){
+    static u32 had[14]; static int scarf=-1; static bool known; static ULONGLONG found; ULONGLONG now=GetTickCount64(); if(!g_loaded||!g_playing||game[0x1c0330]){ known=false; if(found&&g_playing&&*(int*)(P(game,0x50)+0x200bc)==1){ Log("[save] leaving with a new find: saving"); Fn<void>(0xd7c00,game); } found=0; return; }
+    u8* d=P(game,0x170); u32 has[14]; has[0]=*(u32*)(d+0x30); for(int i=0;i<13;i++) has[i+1]=*(u32*)(d+0x5c+i*0x158); int long_=*(int*)(P(game,0x1e0)+0x11c);
+    if(known){ for(int i=0;i<14;i++) if(has[i]&~had[i]) found=now; if(long_>scarf&&scarf>=0) found=now; } known=true; memcpy(had,has,sizeof had); scarf=long_;
+    if(found&&now-found>2500&&*(int*)(P(game,0x50)+0x200bc)==1){ found=0; Log("[save] a symbol or mural was found: saving"); Fn<void>(0xd7c00,game); } }
 static void MenuUpdate(u8* menu,u8* game){
-    static const char* names[]={"Graveyard","Barrens","Desert","Canyon","Cave","Ruins","Mountain","Summit"};
     static ULONGLONG calm,asked; static int to=-1; ULONGLONG now=GetTickCount64(); int level=*(int*)(P(game,0x1e0)+0x14);
     // "Continue" says the journey has begun while the menu's own level is still there, so a level counts only after two quiet seconds.
     static int was=-1; static u8 begun; if(!g_loaded||level!=was||begun!=menu[0x21]||game[0x1c0330]) calm=now; was=level; begun=menu[0x21]; // 0x1c0330: name of the level waiting to be loaded
-    party::SetLevel(menu[0x21]&&now-calm>2000?level:-1);
+    party::SetLevel(menu[0x21]&&now-calm>2000?level:-1); g_playing=menu[0x21]!=0; if(g_loaded) Follow(game); KeepFound(game);
     if(g_loaded) Beside(game,now,now-calm); int want=party::PullTo(); if(want>=0&&now-calm>2000&&!(to==want&&now-asked<30000)){ // not while a level is loading, and once per target
         { to=want; asked=now; bool title=!menu[0x21]; char n[32]; sprintf_s(n,"Level_%s",names[want]); Log("[multi] going to %s%s",n,title?" from the title menu":""); party::Say("Joining session");
             if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
     if(want<0) to=-1; Fn<void>(0x21aa70,menu,game); }
 bool multi::Install(){
     B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
-    return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
+    return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
       Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
       Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21aa70,(void*)MenuUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }

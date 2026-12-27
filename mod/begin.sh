@@ -1,6 +1,6 @@
 #!/bin/sh
 # begin.sh: four small windows on the left monitor, a new journey from the title screen, one party. The opening then takes about 70 s.
-cd /d/DEV/JourneyTogether/mod; R=../runtime; sh stop.sh; rm -f $R/journey[1-4].log
+cd /d/DEV/JourneyTogether/mod; tasklist | grep -qi "^steam.exe" || { echo "STEAM IS NOT RUNNING: the copies would not form a party"; exit 1; }; R=../runtime; sh stop.sh; rm -f $R/journey[1-4].log
 powershell -ExecutionPolicy Bypass -File run.ps1 -Exe Journey.exe -Copies 4 -Friends 1-2_2-3_3-4 -W 720 -H 480 >/dev/null
 for t in $(seq 25); do [ $(grep -al "console ready" $R/journey[1-4].log 2>/dev/null | wc -l) = 4 ] && break; sleep 1; done
 powershell -ExecutionPolicy Bypass -File tile.ps1 -Monitor 1 -Go >/dev/null; powershell -ExecutionPolicy Bypass -File mute.ps1 >/dev/null; sleep 3; powershell -ExecutionPolicy Bypass -File mute.ps1 >/dev/null
