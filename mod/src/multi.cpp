@@ -50,7 +50,7 @@ static void* Keeping(void* hook){
 struct Stream { int bit, pad; u8 *cur, *start; u32 size, write; int b2, p2; u8 *c2, *s2; u32 z2, w2; };
 static Stream Open(u8* buf,u32 n,bool write){ Stream s={0,0,buf,buf,n,(u32)write,0,0,0,0,0,1}; return s; }
 static u32 Used(const Stream& s){ return (u32)(s.cur-s.start)+(s.bit>0); }
-enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6, mLeave=7 };
+enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6, mLeave=7, mDrop=8, mShown=9 };
 #pragma pack(push,1)
 struct Head { u8 type, epoch; u16 seq; int level; };
 #pragma pack(pop)
@@ -107,7 +107,12 @@ static void SongUpdate(u8* song,float dt,u8* barn,void* cam,u64 a,u64 b,u64 c,u6
 static void SignOff(){ // the sign above a singer is only moved and faded while the song lives; when a song ends early it stayed hanging, bright and small
     for(auto& s:g_s) if(s.d&&s.sang){ if(s.shown&&s.singing>0){ s.singing--; continue; } s.sang=false; u8* o=P(s.d,0x2240); if(!o) continue; __declspec(align(16)) float none[4]={0,0,0,0};
         float* v=Fn<float*>(0x9eed0,(void*)o,(const char*)(B+0x5cf750),0,(void*)none); if(v) memset(v,0,32); } } // "alpha": now and wanted
-static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000;
+// The game brings its partner in once per call (+0xa2). If that is lost on one side the pair stays half made through all levels: the other copy
+// takes me for shown and sends me nothing more, and I see nobody. So both tell each other; who lags behind for three seconds does what 0x155b5c does.
+static void HalfIn(u8* barn,bool shows){
+    static ULONGLONG since,last; ULONGLONG now=GetTickCount64(); if(now-last>2000) since=0; last=now; if(!shows||!party::GameConnected()||barn[0xa2]||barn[0xa4]){ since=0; return; }
+    if(!since) since=now; else if(now-since>3000){ since=0; barn[0xa1]=1; barn[0xa2]=1; Log("[multi] partner was missing here only, brought in"); } }
+static void SymbolIn(u8* game,const u8* p); static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000,RIDE=0x40000000; static void LiftIn(u32 id,u64 who);
 // Some events are played only on the partner's copy and take the partner's figure over ("the other one sits at the altar now, lead them there").
 // When such an event comes from somebody of another pair, it would take over the wrong traveller: ours. Extra travellers just follow the network.
 static bool AboutPartner(u8* t){
@@ -119,7 +124,9 @@ static void Receive(u8* game){
         if(h.type==mState){ Slot* s=SlotOf(from); if(!s||!s->sh||(s->have&&(short)(h.seq-s->seq)<=0)) continue; u8 t[1264]={}; memcpy(t,p,n-sizeof h); Stream st=Open(t,(u32)(n-sizeof h),false);
             Fn<bool>(0x117600,s->sh+0x60,&st); Fn<bool>(0xa1660,s->sh+0x28d30,&st); *(int*)(s->sh+0x64)=h.level; s->seq=h.seq; s->have=true; s->last=GetTickCount64(); *(float*)(s->sh+0x28dc4)=0; }
         else if(h.type==mVars){ if(here&&g_vars.size()&&g_varLevel==h.level) TakeVars(game,p,b+n); }
-        else if(h.type==mAim&&here&&n==sizeof h+12){ u32 id=*(u32*)p; u64 who=*(u64*)(p+4); if(id&HIT) HitIn(id&~HIT,who); else AimIn(id,who); }
+        else if(h.type==mAim&&here&&n==sizeof h+12){ u32 id=*(u32*)p; u64 who=*(u64*)(p+4); if(id&HIT) HitIn(id&~HIT,who); else if(id&RIDE) LiftIn(id&~RIDE,who); else AimIn(id,who); }
+        else if(h.type==mShown&&here&&n==sizeof h+1&&from==party::GamePartner()) HalfIn(barn,p[0]!=0);
+        else if(h.type==mDrop&&here&&n==sizeof h+12) SymbolIn(game,p);
         else if(h.type==mSat&&n==sizeof h+1) SatIn(game,from,h.level==*(int*)(barn+0x14)?p[0]:0);
         else if(h.type==mLeave&&n==sizeof h+10&&h.level==*(int*)(barn+0x14)) LeaveIn(game,from,p);
         else if(h.type==mSong&&here&&n==sizeof h+44){ Slot* s=SlotOf(from); if(s&&s->shown) SongIn(game,s,p); }
@@ -145,6 +152,7 @@ static void NetFrame(u8* game){ g_game=game; SeatFrame(game); // just before the
     // After a partner has gone the game keeps showing them for about ten seconds; take the ghost away at once.
     if(g_loaded&&party::Active()&&!party::GameConnected()&&(barn[0xa2]||barn[0xa4])){ static ULONGLONG told; if(GetTickCount64()-told>1000) Log("[multi] old partner removed"); told=GetTickCount64(); barn[0xa2]=barn[0xa4]=0; }
     if(g_loaded&&party::Active()){ AssignSlots(barn); ScanVars(game); Receive(game);
+        static ULONGLONG told; u64 mate=party::GamePartner(); if(mate&&party::GameConnected()&&GetTickCount64()-told>300){ told=GetTickCount64(); u8 b[sizeof(Head)+1]; Head h=MakeHead(mShown,game); memcpy(b,&h,sizeof h); b[sizeof h]=barn[0xa2]!=0; party::Send(mate,b,sizeof b,false); }
         static u32 k; u64 f[3]; int c=party::Friends(f); if(c&&(k++&1)==0){ u8 b[600]={}; Head h=MakeHead(mState,game); memcpy(b,&h,sizeof h); Stream s=Open(b+sizeof h,512,true);
             Fn<bool>(0x117600,barn+0x10,&s); Fn<bool>(0xa1660,barn+0xc0,&s); for(int i=0;i<c;i++) if(!Linked(barn,f[i])) party::Send(f[i],b,sizeof h+Used(s),false); } }
     else { for(auto& s:g_s) s.who=0; u64 from; u32 n; u8 b[1200]; while(party::Read(&from,b,sizeof b,&n)); }
@@ -427,7 +435,12 @@ static void* Figure(void* o,void* res,const char* mesh,const char* shader,float*
 static u8* g_zone;
 static bool Seats(u8* list,int deep){ // does this list lead to an altar's place?
     if(list) for(u64 i=0;i<*(u64*)(list+0x10)&&i<16;i++){ u8* e=Fn<u8*>(0xc2bd0,(void*)(*(u8***)(list+8))[i]); if(!e) continue; if(Updates(e,0x16f000)){ if(P(e,0xd8)&&*(u64*)(P(e,0xd8)+0x10)) return true; } else if(deep&&Updates(e,0x15be60)&&Seats(P(e,0x48),deep-1)) return true; } return false; }
-static void Zone(u8* t,u8* game){ bool could=t[0xa]!=0; g_zone=t; Fn<void>(0x166410,t,game); g_zone=0; if(could&&!t[0xa]&&Seats(P(t,0x50),2)) g_ring=t; }
+// "Metal under the feet" (SetDudeIMParams +0x79) is given to the partner by a region that looks for the partner (+0x61): each traveller has it by their own place.
+static void Metal(u8* t){
+    if(!g_loaded||!t[0x61]||!P(t,0x48)||!P(t,0x50)) return; u8* l=P(t,0x50); u8** e=(u8**)P(l,8); u64 n=*(u64*)(l+0x10); bool metal=false;
+    for(u64 i=0;i<n&&i<16;i++){ u8* x=e[i]?Fn<u8*>(0xc2bd0,(void*)e[i]):0; if(x&&*(u8**)x==B+0x665818&&x[0x79]) metal=true; } if(!metal) return;
+    for(auto& s:g_s) if(s.shown){ __declspec(align(16)) float at[4]; memcpy(at,s.d+0x2260,16); u8 odd=0; if(Fn<float>(0x166710,(void*)t,(void*)at,(void*)P(t,0x48),&odd)<.01f) s.d[0x1c71]=1; } }
+static void Zone(u8* t,u8* game){ Metal(t); bool could=t[0xa]!=0; g_zone=t; Fn<void>(0x166410,t,game); g_zone=0; if(could&&!t[0xa]&&Seats(P(t,0x50),2)) g_ring=t; }
 static float ZoneFar(void* self,float* at,u8* hulls,u8* odd){
     if(g_aside&&fabsf(at[0]-g_aside-238.01f)<6&&fabsf(at[2]-150.06f)<6) at[0]-=g_aside; // leaving the starting spot (one metre wide) ends the opening scene: my own place counts as that spot
     float d=Fn<float>(0x166710,self,at,hulls,odd); return g_zone&&d<.5f&&d>-.1f&&Seats(P(g_zone,0x50),2)?d-.42f:d; }
@@ -474,10 +487,17 @@ static void BothHere(u8* t,u8* game){
 // ---- elements and modules that know one partner only ----
 // Who has no pair (the odd one of three, or everybody at the start of the second level) counted as alone, and the level then took its way for a
 // single traveller. For the time of such an element an extra traveller is lent to it as the partner: place, head and "is here".
+static bool MateHere(u8* barn);
+static int g_real=-1, g_others=-1; // while somebody is lent: is the real partner here? / whose the creature is, when the mod decides
+// The game may bring the real partner in (+0xa2, only once) or take them away while somebody is lent. So a lent partner is marked 2, which the
+// game takes for "here" as well, and the old value comes back only if nobody else has written meanwhile: otherwise the pair stays half made.
+static u8 LendFlag(u8* barn){ return (u8)_InterlockedExchange8((char*)(barn+0xa2),2); }
+static void LendBack(u8* barn,u8 here){ if(_InterlockedCompareExchange8((char*)(barn+0xa2),(char)here,2)!=2) Log("[multi] partner %s while another was lent",barn[0xa2]?"came":"left"); }
 template<class F> static void Lend(u8* barn,Slot& s,F f){
-    u8 keep[0x20],head[16],here=barn[0xa2],gone=barn[0x1670c]; int level=*(int*)(barn+0x64); memcpy(keep,barn+0x14700,0x20); memcpy(head,barn+0x16950,16);
-    barn[0xa2]=1; barn[0x1670c]=0; *(int*)(barn+0x64)=*(int*)(barn+0x14); memcpy(barn+0x14700,s.d+0x10,0x20); memcpy(barn+0x16950,s.d+0x2260,16); f();
-    barn[0xa2]=here; barn[0x1670c]=gone; *(int*)(barn+0x64)=level; memcpy(barn+0x14700,keep,0x20); memcpy(barn+0x16950,head,16); }
+    int real=g_real; if(real<0) g_real=MateHere(barn);
+    u8 keep[0x20],head[16],gone=barn[0x1670c]; int level=*(int*)(barn+0x64); memcpy(keep,barn+0x14700,0x20); memcpy(head,barn+0x16950,16); u8 here=LendFlag(barn);
+    barn[0x1670c]=0; *(int*)(barn+0x64)=*(int*)(barn+0x14); memcpy(barn+0x14700,s.d+0x10,0x20); memcpy(barn+0x16950,s.d+0x2260,16); f();
+    LendBack(barn,here); barn[0x1670c]=gone; *(int*)(barn+0x64)=level; memcpy(barn+0x14700,keep,0x20); memcpy(barn+0x16950,head,16); g_real=real; }
 static bool MateHere(u8* barn){ return (barn[0xa2]||barn[0xa4])&&!barn[0x1670c]&&*(int*)(barn+0x64)==*(int*)(barn+0x14); }
 static float Gap2(const float* a,const float* b){ float r=0; for(int i=0;i<3;i++) r+=(a[i]-b[i])*(a[i]-b[i]); return r; }
 static Slot* Nearest(u8* barn,const float* to,bool head){ // the extra traveller nearest to a point, if nearer than the game's partner
@@ -492,9 +512,9 @@ template<u32 F> static void ForOthers(u8* t,u8* game){
     if(g_loaded&&t[0x48]) for(auto& s:g_s) if(s.shown){ u8 keep[0x70],*barn=P(game,0x1e0); memcpy(keep,t,0x70); *(int*)(s.sh+0x14)=*(int*)(barn+0x14); *(u8**)(game+0x1e0)=s.sh; Fn<void>(F,t,game); *(u8**)(game+0x1e0)=barn; memcpy(t,keep,0x70); }
     Fn<void>(F,t,game); }
 static void Surf(void* t,u8* game){ if(g_loaded) for(auto& s:g_s) if(s.shown) Fn<void>(0x164860,t,(void*)0,s.d); Fn<void>(0x1647a0,t,game); }
-static void Settings(u8* t,u8* game){ // three of the settings go to the partner's figure as well
+static void Settings(u8* t,u8* game){ // two of the settings go to the partner's figure as well
     u8* zone=P(t,0xc8); if(g_loaded&&(!zone||Fn<bool>(0x150880,(void*)(P(game,0x1e0)+LOCAL),zone))) for(auto& s:g_s) if(s.shown){
-        if(t[0x77]) s.d[0x1c6e]=t[0x76]; if(t[0x79]) s.d[0x1c71]=1; if(t[0xc0]) s.d[0x1e40]=t[0xc1]; }
+        if(t[0x77]) s.d[0x1c6e]=t[0x76]; if(t[0xc0]) s.d[0x1e40]=t[0xc1]; }
     Fn<void>(0x17d770,t,game); }
 static void Strand(u8* game,u8* strand,void* all){ // flying pieces of cloth go for the traveller who is nearest to them
     u8* barn=P(game,0x1e0); Slot* s=Nearest(barn,(float*)(strand+0x10),true); if(s&&Gap2((float*)(s->d+0x2260),(float*)(strand+0x10))<6.25f) Lend(barn,*s,[&]{ Fn<void>(0x25c380,game,strand,all); }); else Fn<void>(0x25c380,game,strand,all); }
@@ -508,7 +528,8 @@ static void EdgeGlow(u8* m,u8* game){
 // Sand on the body and robe, and the dust when it falls off. State of one traveller: 0x530 bytes, figure at +0, two effects at +0x400 and +0x490,
 // +0x484 and +0x514 effect on, +0x520 joints of the figure looked up.
 __declspec(align(64)) static u8 g_dust[N][0x540]; static u8* g_dustOf[N][2];
-static void DustEnd(){ for(int i=0;i<N;i++){ if(P(g_dust[i],0)) Fn<void>(0x217470,(void*)g_dust[i]); memset(g_dust[i],0,0x540); } }
+struct Trail; static void TrailsEnd();
+static void DustEnd(){ TrailsEnd(); for(int i=0;i<N;i++){ if(P(g_dust[i],0)) Fn<void>(0x217470,(void*)g_dust[i]); memset(g_dust[i],0,0x540); } }
 static void DustInit(u8* m,u8* game){
     Fn<void>(0x217120,m,game); DustEnd(); for(int i=0;i<N;i++) if(g_s[i].d){ u8* o=g_dust[i]; *(u8**)o=g_s[i].d;
         Fn<void>(0x112fc0,(void*)P(game,0xb0),(void*)(o+0x400),"DudeSandDot"); Fn<void>(0x112fc0,(void*)P(game,0xb0),(void*)(o+0x490),"DudeSandSmoke"); } }
@@ -516,6 +537,50 @@ static void DustUpdate(u8* m,u8* game){ // the game's own partner last: the robe
     u8* barn=P(game,0x1e0); for(int i=0;i<N;i++){ u8 *o=g_dust[i],*d=P(o,0); if(!d) continue; if(!g_loaded||!g_s[i].shown||barn[0xa4]){ o[0x484]=o[0x514]=0; continue; }
         u8* at[2]={P(d,0x168),P(d,0x210)}; if(memcmp(at,g_dustOf[i],16)){ memcpy(g_dustOf[i],at,16); o[0x520]=0; } Lend(barn,g_s[i],[&]{ Fn<void>(0x215ec0,(void*)o,game); }); }
     Fn<void>(0x2171e0,m,game); }
+// Cameras widen the picture so that the partner stays in it. Here it is whoever is nearest; another one only when clearly nearer, or the picture would sway.
+static Slot* CamMate(u8* barn){
+    static int now=-1; if(!AnyExtra()||barn[0xa4]){ now=-1; return 0; } float* me=(float*)(barn+0xc0); float d[N+1]; for(int i=0;i<N;i++) d[i]=g_s[i].shown?Gap2((float*)(g_s[i].d+0x10),me):1e30f;
+    d[N]=MateHere(barn)?Gap2((float*)(barn+0x14700),me):1e30f; int best=0; for(int i=1;i<=N;i++) if(d[i]<d[best]) best=i; if(now<0||d[now]>1e29f||d[best]*2<d[now]) now=best; return now<N?&g_s[now]:0; }
+template<u32 F> static u64 Cam(void* c,u8* at,u64 x,u64 y){ u8* barn=P(at,0x50); u64 r=0; Slot* s=CamMate(barn); if(s) Lend(barn,*s,[&]{ r=Fn<u64>(F,c,at,x,y); }); else r=Fn<u64>(F,c,at,x,y); return r; }
+// Creatures choose between me and the partner by distance: with the one who is nearest to the creature as the partner, every copy chooses the same traveller.
+static float* At(u8* c){ return (float*)(P(c,0x10)+0x10); }
+static void** FishFriend(void* a,void** out,u8* game,u8* c,u64 e,u64 f){
+    u8* barn=P(game,0x1e0); void** r; Slot* s=Nearest(barn,At(c),true); if(!s) return Fn<void**>(0x19fc70,a,out,game,c,e,f);
+    Lend(barn,*s,[&]{ r=Fn<void**>(0x19fc70,a,out,game,c,e,f); }); if(out[0]==(void*)(barn+REMOTE)) out[0]=s->d; return r; }
+static void Kiss(u8* t,u8* game){
+    u8 *barn=P(game,0x1e0),*l=P(t,0x48),*c=l&&*(u64*)(l+0x10)?**(u8***)(l+8):0; Slot* s=c&&P(c,0x10)?Nearest(barn,At(c),true):0; if(s) Lend(barn,*s,[&]{ Fn<void>(0x1b5920,t,game); }); else Fn<void>(0x1b5920,t,game); }
+static void Rider(void* r,u8* game,u8* c,void* st){ // on a rail: fast or slow, depending on how far the partner is
+    u8* barn=P(game,0x1e0); Slot* s=Nearest(barn,(float*)(c+0x110),false); if(s) Lend(barn,*s,[&]{ Fn<void>(0x1b1110,r,game,c,st); }); else Fn<void>(0x1b1110,r,game,c,st); }
+// A creature that lifts a traveller. The game gives it to me or to the partner, whoever's copy leads the creature; when it lifts somebody of
+// another pair, both would be wrong. It belongs to whoever is nearest to it, and stays with that one while it lifts.
+static std::map<u32,std::pair<u64,ULONGLONG>> g_lift; static void LiftIn(u32 id,u64 who){ g_lift[id]=std::make_pair(who,GetTickCount64()); }
+static void Boost(u8* t,u8* game,u8* c,u8* st){
+    u8* barn=P(game,0x1e0); if(!AnyExtra()||barn[0xa4]){ Fn<void>(0x19be80,t,game,c,st); return; } struct Hold { int who; ULONGLONG when; }; static std::map<u8*,Hold> held; Hold& h=held[st]; ULONGLONG now=GetTickCount64();
+    bool gone=h.who<N?!g_s[h.who].shown:h.who==N&&!MateHere(barn); if(!h.when||now-h.when>500||gone){ float* p=At(c),d=Gap2((float*)(barn+0x2310),p); h.who=N+1; if(MateHere(barn)){ float x=Gap2((float*)(barn+0x16950),p); if(x<d){ d=x; h.who=N; } }
+        for(int i=0;i<N;i++) if(g_s[i].shown){ float x=Gap2((float*)(g_s[i].d+0x2260),p); if(x<d){ d=x; h.who=i; } } Log("[multi] creature lifts %s",h.who>N?"me":h.who==N?"the partner":"another traveller");
+        if(PartyHost(barn)){ u64 who=h.who>N?party::Self():h.who==N?party::GamePartner():g_s[h.who].who; u32 id=*(u32*)(t+0x10)|RIDE; Head m=MakeHead(mAim,game); u8 b[sizeof(Head)+12]; memcpy(b,&m,sizeof m); memcpy(b+sizeof m,&id,4); memcpy(b+sizeof m+4,&who,8); ToExtras(game,b,sizeof b); u64 p=party::GamePartner(); if(Linked(barn,p)) party::Send(p,b,sizeof b,true); } }
+    auto said=g_lift.find(*(u32*)(t+0x10)); if(said!=g_lift.end()&&now-said->second.second<3000&&!PartyHost(barn)){ u64 w=said->second.first; int k=w==party::Self()?N+1:Linked(barn,w)?N:-1; for(int i=0;i<N;i++) if(g_s[i].shown&&g_s[i].who==w) k=i;
+        if(k>=0&&k!=h.who){ h.who=k; Log("[multi] creature lifts %s, says the host",k>N?"me":k==N?"the partner":"another traveller"); } said->second.second=now; }
+    h.when=now; g_others=h.who<=N; if(h.who<N) Lend(barn,g_s[h.who],[&]{ Fn<void>(0x19be80,t,game,c,st); }); else Fn<void>(0x19be80,t,game,c,st); g_others=-1; }
+// The trail in the snow on the Summit: the level has one effect for me and one for the partner. Effect: +0x20 place, +0x74 size, +0x84 on; in a level object it begins at +0x10.
+struct Trail { __declspec(align(16)) u8 fx[0x90]; bool on; }; static Trail g_trail[N];
+static void TrailOff(Trail& r){ // take it out of the list of its kind, as 0x217470 does
+    if(r.on){ u8 *kind=P(r.fx,0),*next=P(r.fx,8),*prev=P(r.fx,0x10); if(kind){ *(u8**)(prev?prev+8:kind)=next; *(u8**)(next?next+0x10:kind+8)=prev; } } memset(&r,0,sizeof r); }
+static void TrailsEnd(){ for(auto& r:g_trail) TrailOff(r); }
+static u8* TrailOf(u8* t,u8* game){ u8* l=P(t,0x48); return g_loaded&&l&&*(u64*)(l+0x10)==1&&!strcmp((const char*)(game+0x1c02f0),"Level_Summit")?Fn<u8*>(0xc28d0,**(void***)(l+8)):0; }
+static void TrailPlace(u8* t,u8* game){
+    Fn<void>(0x18cc70,t,game); u8* o=t[0x50]?0:TrailOf(t,game); if(!o) return; u8* barn=P(game,0x1e0);
+    for(int i=0;i<N;i++){ Trail& r=g_trail[i]; Slot& s=g_s[i]; if(!s.shown||barn[0xa4]){ TrailOff(r); continue; }
+        if(!r.on){ memcpy(r.fx+0x20,o+0x30,0x64); memcpy(r.fx+0x20,s.d+0x10,16); Fn<void>(0x112fc0,(void*)P(game,0xb0),(void*)r.fx,"BoonTailSummit"); r.on=true; Log("[multi] trail for traveller %d",i); }
+        u8 keep[16]; memcpy(keep,o+0x30,16); memcpy(o+0x30,r.fx+0x20,16); Lend(barn,s,[&]{ Fn<void>(0x18cc70,t,game); }); memcpy(r.fx+0x20,o+0x30,16); memcpy(r.fx+0x50,o+0x30,16); memcpy(o+0x30,keep,16); r.fx[0x84]=1; } }
+static void TrailSize(u8* t,u8* game){ // stronger the faster they go
+    Fn<void>(0x174510,t,game); u8* o=t[0x70]?0:TrailOf(t,game); if(!o) return; u8* barn=P(game,0x1e0); float keep=*(float*)(o+0x84);
+    for(int i=0;i<N;i++) if(g_trail[i].on&&g_s[i].shown){ Lend(barn,g_s[i],[&]{ Fn<void>(0x174510,t,game); }); *(float*)(g_trail[i].fx+0x74)=*(float*)(o+0x84); } *(float*)(o+0x84)=keep; }
+// Whoever finds a symbol with a full scarf lets it fly on, and the game tells the partner: now everybody. A symbol: +0x460 in use, +0x434 bit 3 on its way, +0x74 time at the traveller.
+static void Symbols(void* m,u8* game){
+    u8* q=P(game,0x1b0)+0x10; static bool held[512]; bool any=AnyExtra(); if(any) for(int i=0;i<512;i++){ u8* o=q+i*0x470; held[i]=o[0x460]&&!(o[0x434]&8)&&*(float*)(o+0x74)>0; } Fn<void>(0x220420,m,game); if(!any) return;
+    for(int i=0;i<512;i++) if(held[i]&&*(float*)(q+i*0x470+0x74)==0){ u8 b[sizeof(Head)+12]; Head h=MakeHead(mDrop,game); memcpy(b,&h,sizeof h); memcpy(b+sizeof h,P(P(game,0x1e0),0x18)+0x10,12); ToExtras(game,b,sizeof b); Log("[multi] symbol let go"); } }
+static void SymbolIn(u8* game,const u8* p){ /* +0x10 place, +0x20 "at the partner" instead */ __declspec(align(16)) u8 t[0x30]={}; memcpy(t+0x10,p,12); u8 &on=P(game,0x260)[0x2013],was=on; on=1; Fn<void>(0x1490c0,(void*)t,game); on=was; /* the game does nothing without a pair */ Log("[multi] symbol from another traveller"); }
 // Swimming and the glow under water: the game sets them for the two it knows.
 static void Swim(u8* t,u8* game){
     Fn<void>(0x1569a0,t,game); u8* mark=P(t,0x48); if(!mark||!g_loaded) return; float top=*(float*)(mark+0x14)-0.5f;
@@ -527,7 +592,7 @@ static void ForgetGuards(){ g_aim.clear(); g_guards.clear(); g_guardVars.clear()
 static void Guard(u8* c){ if(c&&std::find(g_guards.begin(),g_guards.end(),c)==g_guards.end()){ g_guards.push_back(c); Log("[multi] guardian %p",c); } }
 static bool OthersCreature(u8* c,u8* barn){ // replaces 0x9b5e0: is this creature moved by another copy?
     if(AnyExtra()&&std::find(g_guards.begin(),g_guards.end(),c)!=g_guards.end()) return !PartyHost(barn);
-    if(!barn[0xa2]||barn[0x1670c]||*(int*)(barn+0x64)!=*(int*)(barn+0x14)) return false; return (c[0x1258]!=0)==(barn[8]!=0); }
+    if(g_others>=0) return g_others!=0; if(g_real==0||!barn[0xa2]||barn[0x1670c]||*(int*)(barn+0x64)!=*(int*)(barn+0x14)) return false; return (c[0x1258]!=0)==(barn[8]!=0); }
 static float* Where(u64 who){ u8* barn=P(g_game,0x1e0); if(who==party::Self()) return (float*)(barn+0xc0); if(Linked(barn,who)) return (float*)(barn+0x14700); Slot* s=who?SlotOf(who):0; return s&&s->shown?(float*)(s->d+0x10):0; }
 static u8* Mark(u32 id,u8* like){ auto i=g_aim.find(id); if(i==g_aim.end()||!i->second.who) return like; float* p=Where(i->second.who); if(!p) return like; u8* m=i->second.mark; memcpy(m,like,0x80); memcpy(m+0x10,p,12); m[0x40]=1; return m; }
 static void AimIn(u32 id,u64 who){ g_aim[id].who=who; g_aim[id].when=GetTickCount64(); Log("[multi] guardian attack %u goes for %llu",id,who); }
@@ -563,8 +628,8 @@ static void AttackPull(u8* a,u8* he){ Fn<void>(0x19a960,a,he); if(g_loaded) for(
 // and disturbed the rest. For the time of the update it is treated as having a partner, that is as one who follows.
 static void Wind(u8* w,u8* game){
     u8* barn=P(game,0x1e0); if(barn[0xa2]||!AnyExtra()||PartyHost(barn)){ AsParty<0x18ac60>(w,game); return; }
-    u8 gone=barn[0x1670c]; int level=*(int*)(barn+0x64); barn[0xa2]=1; barn[0x1670c]=0; *(int*)(barn+0x64)=*(int*)(barn+0x14);
-    AsParty<0x18ac60>(w,game); barn[0xa2]=0; barn[0x1670c]=gone; *(int*)(barn+0x64)=level; }
+    u8 gone=barn[0x1670c]; int level=*(int*)(barn+0x64); u8 here=LendFlag(barn); barn[0x1670c]=0; *(int*)(barn+0x64)=*(int*)(barn+0x14);
+    AsParty<0x18ac60>(w,game); LendBack(barn,here); barn[0x1670c]=gone; *(int*)(barn+0x64)=level; }
 static void LinkUpdate(u8* m,u8* game){
     Fn<void>(0x2155f0,m,game); if(!g_loaded) return; u8* me=P(game,0x1e0)+LOCAL; float dt=*(float*)(P(game,0x68)+0x10);
     u8 a=me[0x50],b=me[0x51],c=me[0x1df8]; bool own=a!=0,flash=false; u8* e=P(P(game,0x240),8); u64 id=Fn<u64>(0xac380); while(e&&(*(u64(***)(void*))e)[1](e)!=id) e=P(e,8);
@@ -694,6 +759,9 @@ bool multi::Install(){
       Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
       Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
       Virtual(0x163a60,(void*)ForOthers<0x163a60>)&&Virtual(0x163740,(void*)ForOthers<0x163740>)&&Virtual(0x1647a0,(void*)Surf)&&Virtual(0x17d770,(void*)Settings)&&Redirect(0x14a94b,0x25c380,(void*)Strand)&&
+      Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x1b5920,(void*)Kiss)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
+      Redirect(0x1a68fe,0x19fc70,(void*)FishFriend)&&Redirect(0x1a0674,0x19fc70,(void*)FishFriend)&&Redirect(0x1a5c89,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4d81,0x19fc70,(void*)FishFriend)&&Redirect(0x1a352e,0x19fc70,(void*)FishFriend)&&Redirect(0x1a11ab,0x19fc70,(void*)FishFriend)&&Redirect(0x1a6290,0x19fc70,(void*)FishFriend)&&Redirect(0x1a2696,0x19fc70,(void*)FishFriend)&&Redirect(0x1a1108,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4f53,0x19fc70,(void*)FishFriend)&&
+      Virtual(0x18cc70,(void*)TrailPlace)&&Virtual(0x174510,(void*)TrailSize)&&Virtual(0x220420,(void*)Symbols)&&
       Virtual(0x219630,(void*)EdgeGlow)&&Redirect(0x219d37,0x27fc80,(void*)GlowPicture)&&Virtual(0x217120,(void*)DustInit)&&Virtual(0x2171e0,(void*)DustUpdate)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
       Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21aa70,(void*)MenuUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
 void multi::WatchCrashes(){ B=(u8*)GetModuleHandleA(0); AddVectoredExceptionHandler(1,Crash); }
