@@ -19,7 +19,8 @@ static u8* B; static bool g_loaded; static int g_watch; // g_watch: frames left 
 
 static u8* g_game;
 static const int BARN=0x28dd0, LOCAL=0xB0, REMOTE=0x146F0, N=3;
-struct Slot { u8 *sh, *d; u64 who; u16 seq; bool have, shown; ULONGLONG last; }; static Slot g_s[N];
+bool g_oldPose=false; // console "@oldpose": the game's own way, for comparing
+struct Slot { u8 *sh, *d; u64 who; u16 seq; bool have, shown; ULONGLONG last, recount; }; static Slot g_s[N];
 template<class R,class... A> static R Fn(u32 rva,A... a){ return ((R(*)(A...))(B+rva))(a...); }
 static u8* P(u8* o,int at){ return *(u8**)(o+at); }
 
@@ -90,6 +91,11 @@ static void SongUpdate(u8* song,float dt,u8* barn,void* cam,u64 a,u64 b,u64 c,u6
     if(s){ if(!s->shown){ song[0x58]=0; return; } u8* sh=s->sh; memcpy(sh+0xc0,barn+0xc0,0x40); *(float*)(sh+0x1520)=*(float*)(barn+0x1520); *(float*)(sh+0x1f14)=*(float*)(barn+0x1f14); *(int*)(sh+0x14)=*(int*)(barn+0x14); barn=sh; }
     Fn<void>(0x13e6b0,song,dt,barn,cam,a,b,c,d,e,f,g,h); }
 static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000;
+// Some events are played only on the partner's copy and take the partner's figure over ("the other one sits at the altar now, lead them there").
+// When such an event comes from somebody of another pair, it would take over the wrong traveller: ours. Extra travellers just follow the network.
+static bool AboutPartner(u8* t){
+    if(*(u8**)t!=B+0x65b4a0||!t[0x5a]) return false; u8* list=P(t,0x48); if(!list) return false; u8** e=(u8**)P(list,8); u64 n=*(u64*)(list+0x10);
+    for(u64 i=0;i<n&&i<64;i++){ u8* x=e[i]?Fn<u8*>(0xc2bd0,(void*)e[i]):0; if(x&&*(u8**)x==B+0x6615e8) return true; } return false; }
 static void Receive(u8* game){
     u8* barn=P(game,0x1e0); u8 b[1200]; u64 from; u32 n;
     while(party::Read(&from,b,sizeof b,&n)){ if(n<sizeof(Head)) continue; Head h; memcpy(&h,b,sizeof h); u8* p=b+sizeof h; bool here=h.level==*(int*)(barn+0x14)&&h.epoch==P(game,0x260)[0x2010];
@@ -98,13 +104,24 @@ static void Receive(u8* game){
         else if(h.type==mVars){ if(here&&g_vars.size()&&g_varLevel==h.level) TakeVars(game,p,b+n); }
         else if(h.type==mAim&&here&&n==sizeof h+12){ u32 id=*(u32*)p; u64 who=*(u64*)(p+4); if(id&HIT) HitIn(id&~HIT,who); else AimIn(id,who); }
         else if(h.type==mSong&&here&&n==sizeof h+44){ Slot* s=SlotOf(from); if(s&&s->shown) SongIn(game,s,p); }
-        else if(h.type==mTrigger&&here&&n>=sizeof h+2){ u32 i=*(u16*)p; u8* tb=P(game,0x258); if(i<*(u32*)(tb+0x4008)){ u8* t=*(u8**)(tb+8+i*8); Log("[multi] event %u from %llu",i,from); if(t) ((void(*)(void*))(*(void***)t)[15])(t); } } } }
+        else if(h.type==mTrigger&&here&&n>=sizeof h+2){ u32 i=*(u16*)p; u8* tb=P(game,0x258); if(i<*(u32*)(tb+0x4008)){ u8* t=*(u8**)(tb+8+i*8); bool skip=t&&AboutPartner(t); Log("[multi] event %u from %llu%s",i,from,skip?", about another pair":""); if(t&&!skip) ((void(*)(void*))(*(void***)t)[15])(t); } } } }
 // The game's farewell scene (RemoteDisconnectModule): a partner who has gone sits down and fades, and until that ends the
 // game looks for nobody else. In a party the ghost is taken away at once, so the scene could never end: skip it.
 static void FarewellStart(u8* m,u8* game){ if(party::Active()) return; Fn<void>(0x21d980,m,game); }
 static void FarewellUpdate(u8* m,u8* game){ if(m[0x14]&&party::Active()){ Log("[multi] farewell scene skipped"); m[0x14]=0; P(game,0x1e0)[0xa3]=0; return; } Fn<void>(0x21d9c0,m,game); }
+// One-off movements (sitting down, looking back, waiting) travel as "number of the movement and a count" in dude +0x78 and stay there for
+// good. Whoever appears on another screen starts by playing the last one again, and a fresh traveller says number 0, which is "stand and
+// wait": they slid along with still legs for up to ten seconds after a level start or a vision. So before anything was done, and a second
+// after a movement is over, the number becomes 0x29a, the game's own "none".
+static void ForgetPose(u8* me){
+    static u32 was; static ULONGLONG when; u32& v=*(u32*)(me+0x78); ULONGLONG now=GetTickCount64(); if(v!=was){ was=v; when=now; } if(g_oldPose||v>>16==0x29a) return;
+    if(v&0xffff){ for(int i=0;i<16;i++) if(me[0xa390+0x64a8+0x28*i+0x25]) return; if(now-when<=1000) return; } was=v=(v&0xffff)|0x29a<<16; }
+// The count starts anew with every level, but others may still remember the old one and would leave out the first movements there.
+static void Recount(u8* d,u32 got,ULONGLONG& since){
+    u16& seen=*(u16*)(d+0x10ac2); u16 c=(u16)got; if(g_oldPose||seen==0xffff||c>=seen){ since=0; return; } ULONGLONG now=GetTickCount64();
+    if(!since) since=now; else if(now-since>200){ seen=c?c-1:0; since=0; } } // not at once: a late packet may bring an older count for a moment
 static void NetFrame(u8* game){ g_game=game; // just before the game's own network frame
-    u8* barn=P(game,0x1e0);
+    u8* barn=P(game,0x1e0); if(g_loaded) ForgetPose(barn+LOCAL);
     // After a partner has gone the game keeps showing them for about ten seconds; take the ghost away at once.
     if(g_loaded&&party::Active()&&!party::GameConnected()&&(barn[0xa2]||barn[0xa4])){ static ULONGLONG told; if(GetTickCount64()-told>1000) Log("[multi] old partner removed"); told=GetTickCount64(); barn[0xa2]=barn[0xa4]=0; }
     if(g_loaded&&party::Active()){ AssignSlots(barn); ScanVars(game); Receive(game);
@@ -154,17 +171,35 @@ static void Dress(u8* d,u8* like,u8* game){
     *(u8**)(d+0x2238)=o; Fn<void>(0x263190,(void*)(d+0x160),*(void**)(game+0x28),name); d[0x1479]=1; Log("[multi] dressed as %s",name); }
 static float Dist2(u8* a,u8* b){ float r=0; for(int k=0;k<3;k++){ float x=((float*)(a+0x10))[k]-((float*)(b+0x10))[k]; r+=x*x; } return r; }
 static void UpdateLocal(u8* me,u8* game,void* dir,void* cam,u8* other,u8 f){ // "other" is who charges the scarf by touch: take the nearest
-    for(auto& s:g_s) if(s.shown&&(!other||Dist2(me,s.d)<Dist2(me,other))) other=s.d; Fn<void>(0xa54a0,(void*)me,(void*)game,dir,cam,(void*)other,f); }
+    for(auto& s:g_s) if(s.shown&&(!other||Dist2(me,s.d)<Dist2(me,other))) other=s.d; Fn<void>(0xa54a0,(void*)me,(void*)game,dir,cam,(void*)other,f); ForgetPose(me); }
+// The visions after an altar and the white scene that opens the Summit are for one traveller: the game takes the partner's figure over and
+// parks it far away, though the partner is in truth close by. Hide everybody else who is close for as long. The walk into the light
+// at the very end is different: there the partner is only led behind the camera, and the others stay visible.
+static bool Hidden(u8* barn,u8* game,Slot& s){
+    float *me=(float*)(barn+0xc0),*mate=(float*)(barn+0x14700),*they=(float*)(s.sh+0x28d30); if(!barn[0xa4]||(me[1]>400&&!strcmp((const char*)(game+0x1c02f0),"Level_Summit"))) return false;
+    auto away=[&](float* p){ float r=0; for(int i=0;i<3;i++) r+=(p[i]-me[i])*(p[i]-me[i]); return r>60.f*60.f; }; return away(mate)&&!away(they); }
+// The game's own rare crash in fmod64 at level changes: the main thread deletes a level's sound bank (Sound::release, then the memory the
+// sounds lie in) while the music thread is still reading its last piece from it (Sound::readData). Banks are now deleted ten seconds later.
+struct OldBank { u8* bank; ULONGLONG when; }; static std::vector<OldBank> g_banks; static SRWLOCK g_bankLock=SRWLOCK_INIT;
+static void DropBank(u8* bank){ if(!bank) return; AcquireSRWLockExclusive(&g_bankLock); g_banks.push_back({bank,GetTickCount64()}); ReleaseSRWLockExclusive(&g_bankLock); }
+static void FreeBanks(){
+    std::vector<u8*> old; ULONGLONG now=GetTickCount64(); AcquireSRWLockExclusive(&g_bankLock);
+    for(size_t i=0;i<g_banks.size();) if(now-g_banks[i].when>10000){ old.push_back(g_banks[i].bank); g_banks.erase(g_banks.begin()+i); } else i++; ReleaseSRWLockExclusive(&g_bankLock);
+    for(u8* b:old){ Fn<void>(0x2c8a90,(void*)b); Log("[multi] old sound bank deleted"); } }
+static bool DelayBanks(){ // the only place that names the deleting function: lea rax,[2c8a90]
+    if(getenv("JT_NOBANKWAIT")) return true; u8* s=B+0x2b7cf4; if(s[0]!=0x48||s[1]!=0x8d||s[2]!=0x05||s+7+*(int*)(s+3)!=B+0x2c8a90||!Near()){ Log("[multi] unexpected code at 2b7cf4"); return false; }
+    u8* t=g_near+g_nearUsed; g_nearUsed+=16; Jump(t,(void*)DropBank); DWORD o; VirtualProtect(s,7,PAGE_EXECUTE_READWRITE,&o); *(int*)(s+3)=(int)(t-(s+7)); VirtualProtect(s,7,o,&o); FlushInstructionCache(GetCurrentProcess(),s,7); return true; }
 static void Update(u8* barn,u8* game){
-    if(g_watch>0) g_watch--; POINT("before barn update"); MoveShells(P(game,0xf0)); Fn<void>(0x118030,barn,game); POINT("after barn update"); if(!g_loaded) return; u8* time=P(game,0x68); u8* q=P(game,0x178); u8* me=barn+LOCAL;
+    FreeBanks();
+    if(g_watch>0) g_watch--; POINT("before barn update"); MoveShells(P(game,0xf0)); static ULONGLONG recount; if(g_loaded&&barn[0xa2]) Recount(barn+REMOTE,*(u32*)(barn+0x28d98),recount); Fn<void>(0x118030,barn,game); POINT("after barn update"); if(!g_loaded) return; u8* time=P(game,0x68); u8* q=P(game,0x178); u8* me=barn+LOCAL;
     for(auto& s:g_s){ int i=(int)(&s-g_s); u8 *sh=s.sh,*d=s.d; Dress(d,barn+REMOTE,game);
-        bool on=s.who&&s.have&&GetTickCount64()-s.last<5000&&*(int*)(sh+0x64)==*(int*)(barn+0x14)&&d[0x1479];
+        bool on=s.who&&s.have&&GetTickCount64()-s.last<5000&&*(int*)(sh+0x64)==*(int*)(barn+0x14)&&d[0x1479]&&!Hidden(barn,game,s);
         if(on&&!s.shown){ g_watch=45; POINT("before reset"); Fn<void>(0xa45d0,(void*)d); sh[0xa1]=1; sh[0xa2]=1; int own=*(int*)(me+0x74); *(int*)(d+0x74)=(own+1+i*6+(int)(s.who%6))%20; SendVars(game,s.who,true); Log("[multi] slot %d appears at %.1f %.1f %.1f",i,*(float*)(sh+0x28d30),*(float*)(sh+0x28d34),*(float*)(sh+0x28d38)); }
         if(!on){ if(s.shown) Log("[multi] slot %d disappears",i); s.shown=false; sh[0xa2]=0; Fn<void>(0xa40e0,(void*)d,(void*)P(game,0x150));
             Fn<void>(0x87880,(void*)(d+0x9b38)); continue; } // the robe and scarf are separate cloth: without this they stay hanging in the air
         s.shown=true; float& age=*(float*)(sh+0x28dc4); age+=*(float*)(time+0xc); Fn<void>(0x118730,sh,game);
         __declspec(align(16)) float dir[4]; float k=Fn<float>(0x117fd0,age); for(int j=0;j<4;j++) dir[j]=((float*)(sh+0x80))[j]*k;
-        Fn<void>(0xa54a0,(void*)d,(void*)game,(void*)dir,(void*)(sh+0x90),(void*)me,(u8)(!q[0x4e]&&!q[0x4d])); POINT("after extra update"); } }
+        Recount(d,*(u32*)(sh+0x28d98),s.recount); Fn<void>(0xa54a0,(void*)d,(void*)game,(void*)dir,(void*)(sh+0x90),(void*)me,(u8)(!q[0x4e]&&!q[0x4d])); POINT("after extra update"); } }
 static void UpdateData(u8* barn,u8* game){ POINT("before data"); Fn<void>(0x118690,barn,game); POINT("after own data"); if(!g_loaded) return;
     for(auto& s:g_s) if(s.shown){ u8* real=P(game,0x1a8); memcpy(g_push,real,0x10); *(u32*)(g_push+0xf10)=0; *(u8**)(game+0x1a8)=g_push; Fn<void>(0xa6350,(void*)s.d,(void*)game,(void*)(s.sh+0x90),(u8)1); *(u8**)(game+0x1a8)=real; MergePush(real); POINT("after extra data"); } }
 static void WearBody(u8* game,u8* d);
@@ -291,10 +326,10 @@ template<u32 F> static void AsParty(void* m,u8* game){ u8* barn=P(game,0x1e0); u
 static u8* Seat(u8* t,float* pos,bool pair,bool host){
     u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!g_loaded||!P(t,0xa0)||!P(t,0x98)) return own;
     bool local=t[0xc1]!=0,extra=false; u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate; int rank=0;
-    for(auto& s:g_s) if(s.shown){ extra=true; if(s.who<who) rank++; } if(!extra) return own;
+    for(auto& s:g_s) if(s.shown||(s.who&&s.have&&GetTickCount64()-s.last<5000&&*(int*)(s.sh+0x64)==*(int*)(barn+0x14))){ extra=true; if(s.who<who) rank++; } if(!extra) return own; // also those hidden for a scene
     if(local){ if(Linked(barn,mate)&&mate<who) rank++; } else if(party::Self()<who) rank++;
     u8* a=Fn<u8*>(0x16ff10,t,pos,true,local),*b=Fn<u8*>(0x16ff10,t,pos,true,!local); float* pa=(float*)(a+0x10),*pb=(float*)(b+0x10),d[3],len=0;
-    for(int i=0;i<3;i++){ d[i]=pb[i]-pa[i]; len+=d[i]*d[i]; } if(len<0.01f) return own; float k=len<2.6f?-1.f:1.f/3;
+    for(int i=0;i<3;i++){ d[i]=pb[i]-pa[i]; len+=d[i]*d[i]; } if(len<0.01f) return own; float k=len<2.6f||!strcmp((const char*)(g_game+0x1c02f0),"Level_Summit")?-1.f:1.f/3; // the lift-off: 2 m apart, no room in between
     __declspec(align(16)) static u8 copy[2][0x80]; u8* m=copy[local]; memcpy(m,rank&1?b:a,0x80); float* p=(float*)(m+0x10); if(rank>1) for(int i=0;i<3;i++) p[i]+=rank&1?-d[i]*k:d[i]*k;
     Log("[multi] place %d for %s: %.1f %.1f %.1f",rank+1,local?"me":"the partner",p[0],p[1],p[2]); return m; }
 // Guardians. The host or the partner decides for a creature, and the rest follow through shared variables. Two pairs meant two different
@@ -308,6 +343,22 @@ static bool AnyExtra(){ if(g_loaded) for(auto& s:g_s) if(s.shown) return true; r
 static std::vector<u8*> g_guardVars;
 static void GuardVar(u8* v){ if(std::find(g_guardVars.begin(),g_guardVars.end(),v)==g_guardVars.end()) g_guardVars.push_back(v); }
 static bool NotMine(u8* v){ return !g_guardVars.empty()&&std::find(g_guardVars.begin(),g_guardVars.end(),v)!=g_guardVars.end()&&AnyExtra()&&!PartyHost(P(g_game,0x1e0)); }
+// "Are both here?" (IfInRegion). In the temple's tower and in the Cave the game starts the next event (the water rises) for everybody only when
+// the partner stands near; when not, it cuts the partner off and lets the event happen in this copy alone. Good for strangers, but friends
+// ended up in different worlds, so while any friend is in the level the event is always started for everybody and nobody is cut off.
+static bool Has(u8* list,u32 type){ if(!list) return false; u8** e=(u8**)P(list,8); u64 n=*(u64*)(list+0x10); for(u64 i=0;i<n&&i<64;i++){ u8* x=e[i]?Fn<u8*>(0xc2bd0,(void*)e[i]):0; if(x&&*(u8**)x==B+type) return true; } return false; }
+static void BothHere(u8* t,u8* game){
+    u8* barn=P(game,0x1e0); u8* both=P(t,0x58); bool friends=AnyExtra()||(Linked(barn,party::GamePartner())&&*(int*)(barn+0x64)==*(int*)(barn+0x14));
+    if(party::Active()&&friends&&!t[0x40]&&!t[0x70]&&!t[0x71]&&!t[0x72]&&both&&*(u64*)(both+0x10)&&Has(P(t,0x50),0x6635c8)&&Fn<bool>(0x150800,(void*)(barn+0xc0),(void*)P(t,0x48),1.f)){
+        Log("[multi] event for everybody, though not all are near"); Fn<void>(0x150920,(void*)both); t[9]=0; return; }
+    Fn<void>(0x172230,t,game); }
+// Swimming and the glow under water: the game sets them for the two it knows.
+static void Swim(u8* t,u8* game){
+    Fn<void>(0x1569a0,t,game); u8* mark=P(t,0x48); if(!mark||!g_loaded) return; float top=*(float*)(mark+0x14)-0.5f;
+    for(auto& s:g_s) if(s.shown){ float h=*(float*)(s.d+0x14)-top; if(h<0) s.d[0x1df0]=1; *(float*)(s.d+0x1e20)=top; h=1-fabsf(h)*0.5f; *(float*)(s.d+0x1df4)=h<0?0:h; } }
+static void WaterGlow(u8* t,u8* game){
+    bool off=t[0x64]!=0; u8* mark=P(t,0x48); float y=off||!mark?0:*(float*)(mark+0x14),k=off?0:*(float*)(t+0x60);
+    if(g_loaded&&P(t,0x50)) for(auto& s:g_s) if(s.shown) ((void(*)(u8*,u8*,u8*,float,float))(B+0x17ee50))(t,s.d,0,y,k); Fn<void>(0x17edd0,t,game); }
 static void ForgetGuards(){ g_aim.clear(); g_guards.clear(); g_guardVars.clear(); g_attack=0; }
 static void Guard(u8* c){ if(c&&std::find(g_guards.begin(),g_guards.end(),c)==g_guards.end()){ g_guards.push_back(c); Log("[multi] guardian %p",c); } }
 static bool OthersCreature(u8* c,u8* barn){ // replaces 0x9b5e0: is this creature moved by another copy?
@@ -344,6 +395,12 @@ static void AttackHit(u8* a,u8* me,u8* he,void* at,void* fx,void* snd){ // flags
     for(int i=0;i<N;i++) if(g_s[i].shown&&g.told[i]){ g.told[i]=false; a[0xf8]=1; a[0xf9]=0; memcpy(c+0x110,g_s[i].d+0x10,12); Fn<void>(0x19a560,a,me,g_s[i].d,at,fx,snd); memcpy(c+0x110,keep,12); Log("[multi] guardian hits %llu, shown %d",g_s[i].who,a[0xf9]); }
     a[0xf8]=f8; a[0xf9]=f9; }
 static void AttackPull(u8* a,u8* he){ Fn<void>(0x19a960,a,he); if(g_loaded) for(auto& s:g_s) if(s.shown) Fn<void>(0x19a960,a,s.d); } // the light pulls at the scarf
+// The storm on the mountain: a copy without a partner always decides for itself and tells the others, so the odd one of three had its own wind
+// and disturbed the rest. For the time of the update it is treated as having a partner, that is as one who follows.
+static void Wind(u8* w,u8* game){
+    u8* barn=P(game,0x1e0); if(barn[0xa2]||!AnyExtra()||PartyHost(barn)){ AsParty<0x18ac60>(w,game); return; }
+    u8 gone=barn[0x1670c]; int level=*(int*)(barn+0x64); barn[0xa2]=1; barn[0x1670c]=0; *(int*)(barn+0x64)=*(int*)(barn+0x14);
+    AsParty<0x18ac60>(w,game); barn[0xa2]=0; barn[0x1670c]=gone; *(int*)(barn+0x64)=level; }
 static void LinkUpdate(u8* m,u8* game){
     Fn<void>(0x2155f0,m,game); if(!g_loaded) return; u8* me=P(game,0x1e0)+LOCAL; float dt=*(float*)(P(game,0x68)+0x10);
     u8 a=me[0x50],b=me[0x51],c=me[0x1df8]; bool own=a!=0,flash=false; u8* e=P(P(game,0x240),8); u64 id=Fn<u64>(0xac380); while(e&&(*(u64(***)(void*))e)[1](e)!=id) e=P(e,8);
@@ -407,9 +464,9 @@ static bool GrowObjects(){
     auto add=[](u32 at,u32 v){ DWORD o; VirtualProtect(B+at,4,PAGE_EXECUTE_READWRITE,&o); *(u32*)(B+at)+=v; VirtualProtect(B+at,4,o,&o); FlushInstructionCache(GetCurrentProcess(),B+at,4); };
     for(auto& x:t) add(x.at,more*0x10d0); add(0x9f061,more); add(0x9f122,more); return true; }
 bool multi::Install(){
-    B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
+    B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
     return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
-      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)AsParty<0x18ac60>)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,(void*)OthersCreature)&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
+      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,(void*)OthersCreature)&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
       Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
 void multi::WatchCrashes(){ B=(u8*)GetModuleHandleA(0); AddVectoredExceptionHandler(1,Crash); }
