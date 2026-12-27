@@ -50,7 +50,7 @@ static void* Keeping(void* hook){
 struct Stream { int bit, pad; u8 *cur, *start; u32 size, write; int b2, p2; u8 *c2, *s2; u32 z2, w2; };
 static Stream Open(u8* buf,u32 n,bool write){ Stream s={0,0,buf,buf,n,(u32)write,0,0,0,0,0,1}; return s; }
 static u32 Used(const Stream& s){ return (u32)(s.cur-s.start)+(s.bit>0); }
-enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6, mLeave=7, mDrop=8, mShown=9, mFound=10 };
+enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6, mLeave=7, mDrop=8, mShown=9, mFound=10, mCloth=11 };
 #pragma pack(push,1)
 struct Head { u8 type, epoch; u16 seq; int level; };
 #pragma pack(pop)
@@ -112,7 +112,7 @@ static void SignOff(){ // the sign above a singer is only moved and faded while 
 static void HalfIn(u8* barn,bool shows){
     static ULONGLONG since,last; ULONGLONG now=GetTickCount64(); if(now-last>2000) since=0; last=now; if(!shows||!party::GameConnected()||barn[0xa2]||barn[0xa4]){ since=0; return; }
     if(!since) since=now; else if(now-since>3000){ since=0; barn[0xa1]=1; barn[0xa2]=1; Log("[multi] partner was missing here only, brought in"); } }
-static void SymbolIn(u8* game,const u8* p); static void FoundIn(u8* game,u64 who,u32 id); static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000,RIDE=0x40000000; static void LiftIn(u32 id,u64 who);
+static void SymbolIn(u8* game,const u8* p); static void FoundIn(u8* game,u64 who,u32 id); static void ClothIn(u8* game,u32 i,u64 from); static void ClothForget(); static void ThawIn(u8* game,const u8* p,const u8* e); static void ShareThaw(u8* game); static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000,RIDE=0x40000000; static void LiftIn(u32 id,u64 who);
 // Some events are played only on the partner's copy and take the partner's figure over ("the other one sits at the altar now, lead them there").
 // When such an event comes from somebody of another pair, it would take over the wrong traveller: ours. Extra travellers just follow the network.
 static bool AboutPartner(u8* t){
@@ -127,6 +127,8 @@ static void Receive(u8* game){
         else if(h.type==mAim&&here&&n==sizeof h+12){ u32 id=*(u32*)p; u64 who=*(u64*)(p+4); if(id&HIT) HitIn(id&~HIT,who); else if(id&RIDE) LiftIn(id&~RIDE,who); else AimIn(id,who); }
         else if(h.type==mShown&&here&&n==sizeof h+1&&from==party::GamePartner()) HalfIn(barn,p[0]!=0);
         else if(h.type==mDrop&&here&&n==sizeof h+12) SymbolIn(game,p);
+        else if(h.type==mCloth&&here&&n==sizeof h+2) ClothIn(game,*(u16*)p,from);
+        else if(h.type==mCloth&&here&&n>=sizeof h+4) ThawIn(game,p,b+n);
         else if(h.type==mFound&&here&&n==sizeof h+4) FoundIn(game,from,*(u32*)p);
         else if(h.type==mSat&&n==sizeof h+1) SatIn(game,from,h.level==*(int*)(barn+0x14)?p[0]:0);
         else if(h.type==mLeave&&n==sizeof h+10&&h.level==*(int*)(barn+0x14)) LeaveIn(game,from,p);
@@ -152,7 +154,7 @@ static void NetFrame(u8* game){ g_game=game; SeatFrame(game); // just before the
     u8* barn=P(game,0x1e0); if(g_loaded) ForgetPose(barn+LOCAL);
     // After a partner has gone the game keeps showing them for about ten seconds; take the ghost away at once.
     if(g_loaded&&party::Active()&&!party::GameConnected()&&(barn[0xa2]||barn[0xa4])){ static ULONGLONG told; if(GetTickCount64()-told>1000) Log("[multi] old partner removed"); told=GetTickCount64(); barn[0xa2]=barn[0xa4]=0; }
-    if(g_loaded&&party::Active()){ AssignSlots(barn); ScanVars(game); Receive(game);
+    if(g_loaded&&party::Active()){ AssignSlots(barn); ScanVars(game); ShareThaw(game); Receive(game);
         static ULONGLONG told; u64 mate=party::GamePartner(); if(mate&&party::GameConnected()&&GetTickCount64()-told>300){ told=GetTickCount64(); u8 b[sizeof(Head)+1]; Head h=MakeHead(mShown,game); memcpy(b,&h,sizeof h); b[sizeof h]=barn[0xa2]!=0; party::Send(mate,b,sizeof b,false); }
         static u32 k; u64 f[3]; int c=party::Friends(f); if(c&&(k++&1)==0){ u8 b[600]={}; Head h=MakeHead(mState,game); memcpy(b,&h,sizeof h); Stream s=Open(b+sizeof h,512,true);
             Fn<bool>(0x117600,barn+0x10,&s); Fn<bool>(0xa1660,barn+0xc0,&s); for(int i=0;i<c;i++) if(!Linked(barn,f[i])) party::Send(f[i],b,sizeof h+Used(s),false); } }
@@ -194,7 +196,7 @@ static void Load(void* d,void* a,void* b,void* c,void* e,void* f,const char* mes
 static void ForgetGuards();
 static void ForgetSeats(); static void ForgetExit();
 static void DustEnd();
-static void Unload(void* d,void* m){ DustEnd(); Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
+static void Unload(void* d,void* m){ DustEnd(); Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ClothForget(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
 // What the level start-up object (0x173590) does for the built-in remote: outfit, skeleton, scale, "ready" flag.
 static void Dress(u8* d,u8* like,u8* game){
     *(u32*)(d+0x1430)=*(u32*)(like+0x1430); u8* o=P(like,0x2238); if(!o||!like[0x1479]||(P(d,0x2238)==o&&d[0x1479])) return;
@@ -349,6 +351,35 @@ static void BodyBalls(u8* body,void* cloth,void* bones){
 static bool ClothSing(void* m,float dt,u8* me,void* sound,u64 a,u64 b,void* cloth){ // GlowIndividualCloth: cloth lights up near a traveller
     static void* seen[16]; static int at; bool known=false; for(void* x:seen) known|=x==m; if(!known){ seen[at++&15]=m; Log("[multi] glowing cloth element %p",m); } // cloths.py reads it
     if(g_loaded) for(auto& s:g_s) if(s.shown) Fn<bool>(0x179630,m,dt,s.d,sound,a,b,cloth); return Fn<bool>(0x179630,m,dt,me,sound,a,b,cloth); }
+// EventOnClothColor (0x167d30) sets the small scarves free once they are coloured by a song. Cloth far from the camera is not simulated and never takes
+// colour, so whoever stood far away kept the scarves hanging. Who saw it tells the others, and there the same effects start.
+// +0x9 waiting, +0x50 effects, +0x5c only once.
+static std::map<u8*,char> g_freed; enum { Told=1, Done=2 };
+static void ClothColour(u8* t,u8* game){
+    if(!g_loaded||!party::Active()||!t[9]){ Fn<void>(0x167d30,t,game); return; }
+    if(g_freed[t]&Told){ g_freed[t]=Done; u8* list=P(t,0x50); u8** e=(u8**)P(list,8); for(u64 i=0,n=*(u64*)(list+0x10);i<n&&i<256;i++){ u8* x=e[i]?Fn<u8*>(0xc2bd0,(void*)e[i]):0; if(x) ((void(*)(void*))(*(void***)x)[5])(x); } t[9]=!t[0x5c]; return; }
+    Fn<void>(0x167d30,t,game); if(t[9]) return; g_freed[t]=Done;
+    struct { Head h; u16 i; } m; m.h=MakeHead(mCloth,game); m.i=*(u16*)(t+0x10); u64 f[3]; int c=party::Friends(f); for(int i=0;i<c;i++) party::Send(f[i],&m,sizeof(Head)+2,true); Log("[multi] scarves %d set free",m.i); }
+static void ClothIn(u8* game,u32 i,u64 from){
+    u8* tb=P(game,0x258); u8* t=i<*(u32*)(tb+0x4008)?*(u8**)(tb+8+i*8):0; if(!t||*(u8**)t!=B+0x65f268||!t[0x5c]||(g_freed[t]&Done)) return;
+    Log("[multi] scarves %u set free by %llu%s",i,from,t[9]?"":", not waiting here yet"); g_freed[t]|=Told; }
+// Frozen cloth on the mountain (FrozenCloth, class 0x66bae8) thaws strip by strip near a song or a traveller and stays thawed, but again only where it is
+// simulated: who came later found it frozen. The warmth of every strip is read where the game's own NetworkCloth (0x176eb0) reads it, and a strip that
+// thawed is warmed for the others the way that element does it: +0xcc8 at least so warm, +0xccc obey.
+struct Strip { u8* at; u16 el; u8 cloth, no; }; static std::map<u32,bool> g_warm; // strips that thawed here
+template<class T> static void EachStrip(u8* game,T f){
+    u8* tb=P(game,0x258); for(u32 i=0,n=*(u32*)(tb+0x4008);i<n&&i<2048;i++){ u8* t=*(u8**)(tb+8+i*8); if(!t||*(u8**)t!=B+0x66bae8) continue; u8* l=P(t,0x48); if(!l) continue; u8** o=(u8**)P(l,8);
+        for(u64 j=0,m=*(u64*)(l+0x10);j<m&&j<64;j++){ u8* g=o[j]?P(o[j],0xf40):0; if(!g) continue; for(u32 q=0,k=*(u32*)(g+0x91b0);q<k&&q<6;q++){ u8* x=P(g,q*0x20); if(x) x=P(x,0x10); if(x) x=P(x,0x18); if(x) f(Strip{x,(u16)i,(u8)j,(u8)q}); } } } }
+static void ShareThaw(u8* game){
+    static ULONGLONG last,full; ULONGLONG now=GetTickCount64(); u64 f[3]; int c; if(now-last<300||!g_loaded||!party::Active()||!(c=party::Friends(f))||strcmp((const char*)(game+0x1c02f0),"Level_Mountain")) return; last=now;
+    u8* w=P(game,0x108); bool all=now-full>5000; if(all) full=now; std::vector<u8> m(sizeof(Head)); Head h=MakeHead(mCloth,game); memcpy(&m[0],&h,sizeof h); int fresh=0;
+    EachStrip(game,[&](Strip s){ long long i=(s.at-w-0x80)/0xd00+(long long)*(u32*)(w+0x666d60)*0x300; if(i<0||i>=0x900||s.at[0xccc]) return; u8* e=w+0x5e80a0+i*0xb0; u32 id=s.el|s.cloth<<16|s.no<<24;
+        bool had=g_warm.count(id)!=0; if(!had&&(!e[0xa1]||!s.at[0xc68]||!(*(float*)(e+0x78)>.5f))) return; if(!had){ g_warm[id]=true; fresh++; } if((!had||all)&&m.size()<1000) m.insert(m.end(),(u8*)&id,(u8*)&id+4); });
+    if(fresh) Log("[multi] %d frozen strips thawed here",fresh); if(m.size()>sizeof h) for(int i=0;i<c;i++) party::Send(f[i],&m[0],(u32)m.size(),true); }
+static void ThawIn(u8* game,const u8* p,const u8* e){
+    std::map<u32,bool> ids; for(;p+4<=e;p+=4){ u32 id; memcpy(&id,p,4); ids[id]=true; } int n=0;
+    EachStrip(game,[&](Strip s){ if(!s.at[0xc68]||s.at[0xccc]||!ids.count(s.el|s.cloth<<16|s.no<<24)) return; *(float*)(s.at+0xcc8)=1; s.at[0xccc]=1; n++; }); if(n) Log("[multi] %d frozen strips thawed by another traveller",n); }
+static void ClothForget(){ g_freed.clear(); g_warm.clear(); }
 static void ClothTouch(u8* m,void* cloth,u8* me){ // EventFromCloth: the others count only where the level says so
     Fn<void>(0x165650,m,cloth,me); if(g_loaded&&(m[0x64]||m[0x65])) for(auto& s:g_s) if(s.shown) Fn<void>(0x165650,m,cloth,s.d); }
 static bool AnyInside(u8* me,void* region){ // is any traveller in the region
@@ -764,15 +795,24 @@ static const char* const names[]={"Graveyard","Barrens","Desert","Canyon","Cave"
 // The others get one of ours that does the same with their own traveller, so their progress is saved as well.
 __declspec(align(16)) static u8 g_exit[0x80]; static u8* g_ownExit; static int g_exitTo=-1; static u64 g_lead; static bool g_follow, g_playing; static ULONGLONG g_followed;
 static void ForgetExit(){ g_ownExit=0; g_exitTo=-1; g_follow=false; }
+// The last walk into the light is everybody's own: there nobody is taken along. The game parts the pair in the credits, so who arrives later would lose
+// the achievement for one companion all the way (9). Whether it is earned is asked when the friend goes, and kept until the own walk ends; 7 is for
+// ending the journey in company. 0x189b00 is the game's own element: number +0x48, keep until the next journey begins +0x4c; the list is at 0x3cb7950.
+static bool g_owed;
+static bool Award(u8* game,int id,bool keep){
+    int &n=*(int*)(B+0x3cb79d0),*list=(int*)(B+0x3cb7950),was=n; if(was<0||was>24) return false; for(int i=0;i<was;i++) if(list[i]==id) return true;
+    __declspec(align(16)) u8 e[0x80]={}; e[9]=1; *(int*)(e+0x48)=id; e[0x4c]=1; Fn<void>(0x189b00,(void*)e,game); bool got=n>was; if(got&&!keep) n=was; return got; }
 static const char TOGETHER[]="Journeying to the Next Level Together";
 static void LeaveLevel(u8* t,u8* game){
     if(g_follow){ t[9]=0; return; } const char* n=*(u64*)(t+0x60)>15?*(char**)(t+0x48):(char*)t+0x48; int to=-1; for(int i=0;i<9;i++) if(!strncmp(n,"Level_",6)&&!strcmp(n+6,names[i])) to=i;
     u64 f[3]; int c=party::Friends(f); if(g_loaded&&c&&to>=0&&g_ownExit!=t&&to!=*(int*)(P(game,0x1e0)+0x14)){ g_ownExit=t; g_exitTo=to; g_lead=party::Self();
         u8 b[sizeof(Head)+10]; Head h=MakeHead(mLeave,game); memcpy(b,&h,sizeof h); b[sizeof h]=(u8)to; b[sizeof h+1]=t[0x68]; memcpy(b+sizeof h+2,t+0x6c,8); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true);
-        Log("[multi] leaving for %s, everybody comes along",n); party::Say(TOGETHER); }
+        if(to==8){ bool same=Award(game,9,true); if(!same&&g_owed){ int &k=*(int*)(B+0x3cb79d0); if(k>=0&&k<=24){ ((int*)(B+0x3cb7950))[k++]=9; same=true; } } g_owed=false; Log("[multi] the last light: in company %d, same companion %d",Award(game,7,true),same); }
+        else { Log("[multi] leaving for %s, everybody comes along",n); party::Say(TOGETHER); } }
     Fn<void>(0x15c350,t,game); }
 static void LeaveIn(u8* game,u64 who,const u8* p){
     int to=p[0]; float when[2]; memcpy(when,p+2,8); if(!g_loaded||!g_playing||to>8||to==g_exitTo||(g_exitTo>=0&&g_lead<who)||to==*(int*)(P(game,0x1e0)+0x14)||!(when[0]>=0&&when[0]<30&&when[1]>=0&&when[1]<30)) return; // two doors at once: the lowest id decides
+    if(to==8){ if(Award(game,9,false)) g_owed=true; Log("[multi] %llu walks into the last light, same companion all the way %d",who,g_owed); return; }
     if(g_ownExit) g_ownExit[9]=0; g_ownExit=0; g_follow=true; g_followed=GetTickCount64(); g_exitTo=to; g_lead=who; memset(g_exit,0,sizeof g_exit); sprintf_s((char*)g_exit+0x48,16,"Level_%s",names[to]); *(u64*)(g_exit+0x58)=strlen((char*)g_exit+0x48); *(u64*)(g_exit+0x60)=15;
     float leave=(std::max)(when[1],2.5f); g_exit[9]=1; g_exit[0x68]=p[1]!=0; *(float*)(g_exit+0x6c)=(std::min)((std::max)(when[0],.5f),leave-.5f); *(float*)(g_exit+0x70)=leave; Log("[multi] %llu leaves for %s, going along",who,names[to]); party::Say(TOGETHER); }
 static void Follow(u8* game){ if(!g_follow) return; if(g_exit[9]) Fn<void>(0x15c350,g_exit,game); else if(GetTickCount64()-g_followed>60000) ForgetExit(); }
@@ -792,14 +832,18 @@ static void MenuUpdate(u8* menu,u8* game){
         { to=want; asked=now; bool title=!menu[0x21]; char n[32]; sprintf_s(n,"Level_%s",names[want]); Log("[multi] going to %s%s",n,title?" from the title menu":""); party::Say("Joining session");
             if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
     if(want<0) to=-1; Fn<void>(0x21aa70,menu,game); }
+// Unlocking an achievement, the game copies "<description> ==> new" into 128 bytes on the stack without looking at the length. The Russian text
+// of number 9 has 177 bytes, and the game crashed when a new journey began. Cut it, not inside a letter.
+static char* AwardText(const char* form,const char* what,const char* state){
+    char* t=Fn<char*>(0x2e3090,form,what,state); if(t&&strlen(t)>127){ int n=127; while(n&&((u8)t[n]&0xC0)==0x80) n--; t[n]=0; Log("[multi] long achievement text cut"); } return t; }
 bool multi::Install(){
     B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()||!PatchGrid()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
-    return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
+    return Redirect(0x2ba28a,0x2e3090,(void*)AwardText)&&Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
       Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
       Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
       Virtual(0x163a60,(void*)ForOthers<0x163a60>)&&Virtual(0x163740,(void*)ForOthers<0x163740>)&&Virtual(0x1647a0,(void*)Surf)&&Virtual(0x17d770,(void*)Settings)&&Redirect(0x14a94b,0x25c380,(void*)Strand)&&
-      Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x1b5920,(void*)Kiss)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
+      Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x167d30,(void*)ClothColour)&&Virtual(0x1b5920,(void*)Kiss)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
       Redirect(0x1a68fe,0x19fc70,(void*)FishFriend)&&Redirect(0x1a0674,0x19fc70,(void*)FishFriend)&&Redirect(0x1a5c89,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4d81,0x19fc70,(void*)FishFriend)&&Redirect(0x1a352e,0x19fc70,(void*)FishFriend)&&Redirect(0x1a11ab,0x19fc70,(void*)FishFriend)&&Redirect(0x1a6290,0x19fc70,(void*)FishFriend)&&Redirect(0x1a2696,0x19fc70,(void*)FishFriend)&&Redirect(0x1a1108,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4f53,0x19fc70,(void*)FishFriend)&&
       Virtual(0x18cc70,(void*)TrailPlace)&&Virtual(0x177450,(void*)Disconnect)&&Virtual(0x170cd0,(void*)Hijack)&&Virtual(0x174510,(void*)TrailSize)&&Virtual(0x220420,(void*)Symbols)&&Redirect(0x13d08d,0x13ce20,(void*)Found)&&Redirect(0x13b3ab,0x13ce20,(void*)FoundByMate)&&Redirect(0xc4898,0xc48d0,(void*)FxPlace)&&
       Virtual(0x219630,(void*)EdgeGlow)&&Redirect(0x219d37,0x27fc80,(void*)GlowPicture)&&Virtual(0x217120,(void*)DustInit)&&Virtual(0x2171e0,(void*)DustUpdate)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
