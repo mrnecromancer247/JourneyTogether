@@ -389,7 +389,8 @@ static float g_aside; // how far from the first level's starting spot I have bee
 static bool g_sat; static std::vector<u8*> g_held,g_inBranch; static std::map<u64,ULONGLONG> g_satAt;
 static u8* g_ring; static ULONGLONG g_satSince, g_rose; static bool g_rising, g_letGo; static std::vector<u8*> g_bound; // g_ring: the zone that seated me; g_bound: elements that hold my controls
 static void ForgetSeats(){ g_sat=g_rising=g_letGo=false; g_aside=0; g_ring=0; g_rose=0; g_held.clear(); g_inBranch.clear(); g_satAt.clear(); g_bound.clear(); }
-static bool Updates(u8* e,u32 rva){ return *(void**)(*(u8**)e+0x10)==(void*)(B+rva); } // the kind of an element, by its own function
+static std::map<u32,void*> g_virtual; // functions the mod has replaced in the class tables
+static bool Updates(u8* e,u32 rva){ void* f=*(void**)(*(u8**)e+0x10); if(f==(void*)(B+rva)) return true; auto i=g_virtual.find(rva); return i!=g_virtual.end()&&f==i->second; } // the kind of an element, by its own function or the mod's in its place
 static int Standing(u8* game){ // how many of the party are in my level and not seated yet
     u8* barn=P(game,0x1e0); int lv=*(int*)(barn+0x14),n=0; ULONGLONG now=GetTickCount64(); u64 f[3]; int c=party::Friends(f);
     for(int i=0;i<c;i++){ bool in=false; if(Linked(barn,f[i])) in=*(int*)(barn+0x64)==lv; else if(Slot* s=SlotOf(f[i])) in=s->have&&now-s->last<5000&&*(int*)(s->sh+0x64)==lv;
@@ -582,6 +583,14 @@ static void Symbols(void* m,u8* game){
     for(int i=0;i<512;i++) if(held[i]&&*(float*)(q+i*0x470+0x74)==0){ u8 b[sizeof(Head)+12]; Head h=MakeHead(mDrop,game); memcpy(b,&h,sizeof h); memcpy(b+sizeof h,P(P(game,0x1e0),0x18)+0x10,12); ToExtras(game,b,sizeof b); Log("[multi] symbol let go"); } }
 static void SymbolIn(u8* game,const u8* p){ /* +0x10 place, +0x20 "at the partner" instead */ __declspec(align(16)) u8 t[0x30]={}; memcpy(t+0x10,p,12); u8 &on=P(game,0x260)[0x2013],was=on; on=1; Fn<void>(0x1490c0,(void*)t,game); on=was; /* the game does nothing without a pair */ Log("[multi] symbol from another traveller"); }
 // Swimming and the glow under water: the game sets them for the two it knows.
+static void Disconnect(u8* t,u8* game){ // levels part two strangers when one goes far ahead or sits at an altar. Friends stay together: the cut also lost the event that lights the altar. The credits still part.
+    u64 f[3]; if(party::Active()&&party::Friends(f)&&strcmp((const char*)(game+0x1c02f0),"Level_Credits")){ t[9]=0; Log("[multi] the level wanted to part the pair: no"); return; } Fn<void>(0x177450,t,game); }
+static void Hijack(u8* t,u8* game){ // the first level is meant for one: it puts the partner's figure away for good, at its start (1e8 s) and again in the vision (499987 s).
+    // A party that begins anew together must see each other: the first is dropped, the second ends with the vision, when the altar gives the controls back.
+    u64 f[3]; float dur=*(float*)(t+0x48); if(dur>1e5f&&party::Active()&&party::Friends(f)&&!strcmp((const char*)(game+0x1c02f0),"Level_Graveyard")){
+        static bool held; held=false; if(dur<1e7f&&g_ring) EachStep(P(g_ring,0x50),2,[](u8* e){ if(Updates(e,0x17d770)&&e[9]) held=true; });
+        if(!held){ t[9]=0; Log("[multi] first level: the partner stays in sight"); return; } }
+    Fn<void>(0x170cd0,t,game); }
 static void Swim(u8* t,u8* game){
     Fn<void>(0x1569a0,t,game); u8* mark=P(t,0x48); if(!mark||!g_loaded) return; float top=*(float*)(mark+0x14)-0.5f;
     for(auto& s:g_s) if(s.shown){ float h=*(float*)(s.d+0x14)-top; if(h<0) s.d[0x1df0]=1; *(float*)(s.d+0x1e20)=top; h=1-fabsf(h)*0.5f; *(float*)(s.d+0x1df4)=h<0?0:h; } }
@@ -652,7 +661,7 @@ static bool Virtual(u32 rva,void* hook){ // replace a virtual function in the cl
     auto nt=(IMAGE_NT_HEADERS*)(B+((IMAGE_DOS_HEADER*)B)->e_lfanew); auto sec=IMAGE_FIRST_SECTION(nt); int n=0;
     for(int i=0;i<nt->FileHeader.NumberOfSections;i++) if(!memcmp(sec[i].Name,".rdata",6)) for(u64 *q=(u64*)(B+sec[i].VirtualAddress),*e=(u64*)((u8*)q+(sec[i].Misc.VirtualSize&~7));q<e;q++) if(*q==(u64)(B+rva)){
         DWORD o; VirtualProtect(q,8,PAGE_READWRITE,&o); *q=(u64)hook; VirtualProtect(q,8,o,&o); n++; }
-    if(n!=1) Log("[multi] virtual %x found %d times",rva,n); return n>0; }
+    g_virtual[rva]=hook; if(n!=1) Log("[multi] virtual %x found %d times",rva,n); return n>0; }
 
 static LONG CALLBACK Crash(EXCEPTION_POINTERS* e){ // name the place of a crash in the log (tests with JT_DUMP: save a dump too)
     auto r=e->ExceptionRecord; if(r->ExceptionCode!=0xC0000005&&r->ExceptionCode!=0xC0000374&&r->ExceptionCode!=0x80000003) return EXCEPTION_CONTINUE_SEARCH; static LONG n; if(InterlockedIncrement(&n)>5) return EXCEPTION_CONTINUE_SEARCH;
@@ -761,7 +770,7 @@ bool multi::Install(){
       Virtual(0x163a60,(void*)ForOthers<0x163a60>)&&Virtual(0x163740,(void*)ForOthers<0x163740>)&&Virtual(0x1647a0,(void*)Surf)&&Virtual(0x17d770,(void*)Settings)&&Redirect(0x14a94b,0x25c380,(void*)Strand)&&
       Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x1b5920,(void*)Kiss)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
       Redirect(0x1a68fe,0x19fc70,(void*)FishFriend)&&Redirect(0x1a0674,0x19fc70,(void*)FishFriend)&&Redirect(0x1a5c89,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4d81,0x19fc70,(void*)FishFriend)&&Redirect(0x1a352e,0x19fc70,(void*)FishFriend)&&Redirect(0x1a11ab,0x19fc70,(void*)FishFriend)&&Redirect(0x1a6290,0x19fc70,(void*)FishFriend)&&Redirect(0x1a2696,0x19fc70,(void*)FishFriend)&&Redirect(0x1a1108,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4f53,0x19fc70,(void*)FishFriend)&&
-      Virtual(0x18cc70,(void*)TrailPlace)&&Virtual(0x174510,(void*)TrailSize)&&Virtual(0x220420,(void*)Symbols)&&
+      Virtual(0x18cc70,(void*)TrailPlace)&&Virtual(0x177450,(void*)Disconnect)&&Virtual(0x170cd0,(void*)Hijack)&&Virtual(0x174510,(void*)TrailSize)&&Virtual(0x220420,(void*)Symbols)&&
       Virtual(0x219630,(void*)EdgeGlow)&&Redirect(0x219d37,0x27fc80,(void*)GlowPicture)&&Virtual(0x217120,(void*)DustInit)&&Virtual(0x2171e0,(void*)DustUpdate)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
       Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21aa70,(void*)MenuUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
 void multi::WatchCrashes(){ B=(u8*)GetModuleHandleA(0); AddVectoredExceptionHandler(1,Crash); }
