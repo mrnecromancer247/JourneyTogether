@@ -351,9 +351,8 @@ static u8* Seat(u8* t,float* pos,bool pair,bool host){
         __declspec(align(16)) static u8 row[0x80]; memcpy(row,own,0x80); float* p=(float*)(row+0x10),*q=(float*)(row+0x20),side=(rank-c*.5f)*.68f;
         p[0]+=side*(1-2*(q[1]*q[1]+q[2]*q[2])); p[2]+=side*2*(q[0]*q[2]-q[3]*q[1]); g_seated=GetTickCount64(); Log("[multi] altar place %d of %d: %.1f %.1f %.1f",rank+1,c+1,p[0],p[1],p[2]); return row; }
     u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!g_loaded||!P(t,0xa0)||!P(t,0x98)) return own;
-    if(t[0xc1]) g_seated=GetTickCount64(); bool local=t[0xc1]!=0,extra=false; u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate; int rank=0;
-    for(auto& s:g_s) if(s.shown||(s.who&&s.have&&GetTickCount64()-s.last<5000&&*(int*)(s.sh+0x64)==*(int*)(barn+0x14))){ extra=true; if(s.who<who) rank++; } if(!extra) return own; // also those hidden for a scene
-    if(local){ if(Linked(barn,mate)&&mate<who) rank++; } else if(party::Self()<who) rank++;
+    if(t[0xc1]) g_seated=GetTickCount64(); bool local=t[0xc1]!=0; u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate,f[3]; int c=party::Friends(f),rank=party::Self()<who; bool known=local&&!Linked(barn,mate);
+    for(int i=0;i<c;i++){ rank+=f[i]<who; known|=f[i]==mate; } if(!c||!known) return own; // numbered over the whole party, not only those already here: people enter a level one after another, and each must still get a place of their own
     u8* a=Fn<u8*>(0x16ff10,t,pos,true,local),*b=Fn<u8*>(0x16ff10,t,pos,true,!local); float* pa=(float*)(a+0x10),*pb=(float*)(b+0x10),d[3],len=0;
     for(int i=0;i<3;i++){ d[i]=pb[i]-pa[i]; len+=d[i]*d[i]; } if(len<0.01f) return own; float k=len<2.6f||!strcmp((const char*)(g_game+0x1c02f0),"Level_Summit")?-1.f:1.f/3; // the lift-off: 2 m apart, no room in between
     __declspec(align(16)) static u8 copy[2][0x80]; u8* m=copy[local]; memcpy(m,rank&1?b:a,0x80); float* p=(float*)(m+0x10); if(rank>1) for(int i=0;i<3;i++) p[i]+=rank&1?-d[i]*k:d[i]*k;
