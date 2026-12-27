@@ -184,7 +184,8 @@ static void Load(void* d,void* a,void* b,void* c,void* e,void* f,const char* mes
     g_loaded=true; Log("[multi] extra players loaded"); }
 static void ForgetGuards();
 static void ForgetSeats(); static void ForgetExit();
-static void Unload(void* d,void* m){ Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
+static void DustEnd();
+static void Unload(void* d,void* m){ DustEnd(); Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
 // What the level start-up object (0x173590) does for the built-in remote: outfit, skeleton, scale, "ready" flag.
 static void Dress(u8* d,u8* like,u8* game){
     *(u32*)(d+0x1430)=*(u32*)(like+0x1430); u8* o=P(like,0x2238); if(!o||!like[0x1479]||(P(d,0x2238)==o&&d[0x1479])) return;
@@ -470,6 +471,51 @@ static void BothHere(u8* t,u8* game){
     if(party::Active()&&friends&&!t[0x40]&&!t[0x70]&&!t[0x71]&&!t[0x72]&&both&&*(u64*)(both+0x10)&&Has(P(t,0x50),0x6635c8)&&Fn<bool>(0x150800,(void*)(barn+0xc0),(void*)P(t,0x48),1.f)){
         Log("[multi] event for everybody, though not all are near"); Fn<void>(0x150920,(void*)both); t[9]=0; return; }
     Fn<void>(0x172230,t,game); }
+// ---- elements and modules that know one partner only ----
+// Who has no pair (the odd one of three, or everybody at the start of the second level) counted as alone, and the level then took its way for a
+// single traveller. For the time of such an element an extra traveller is lent to it as the partner: place, head and "is here".
+template<class F> static void Lend(u8* barn,Slot& s,F f){
+    u8 keep[0x20],head[16],here=barn[0xa2],gone=barn[0x1670c]; int level=*(int*)(barn+0x64); memcpy(keep,barn+0x14700,0x20); memcpy(head,barn+0x16950,16);
+    barn[0xa2]=1; barn[0x1670c]=0; *(int*)(barn+0x64)=*(int*)(barn+0x14); memcpy(barn+0x14700,s.d+0x10,0x20); memcpy(barn+0x16950,s.d+0x2260,16); f();
+    barn[0xa2]=here; barn[0x1670c]=gone; *(int*)(barn+0x64)=level; memcpy(barn+0x14700,keep,0x20); memcpy(barn+0x16950,head,16); }
+static bool MateHere(u8* barn){ return (barn[0xa2]||barn[0xa4])&&!barn[0x1670c]&&*(int*)(barn+0x64)==*(int*)(barn+0x14); }
+static float Gap2(const float* a,const float* b){ float r=0; for(int i=0;i<3;i++) r+=(a[i]-b[i])*(a[i]-b[i]); return r; }
+static Slot* Nearest(u8* barn,const float* to,bool head){ // the extra traveller nearest to a point, if nearer than the game's partner
+    if(!g_loaded||barn[0xa4]) return 0; Slot* best=0; float d=MateHere(barn)?Gap2((float*)(barn+(head?0x16950:0x14700)),to):1e30f;
+    for(auto& s:g_s) if(s.shown){ float x=Gap2((float*)(s.d+(head?0x2260:0x10)),to); if(x<d){ d=x; best=&s; } } return best; }
+template<u32 F> static void WithMate(void* m,u8* game){ // only when there is no partner
+    u8* barn=P(game,0x1e0); Slot* s=MateHere(barn)?0:Nearest(barn,(float*)(barn+0xc0),false); if(s) Lend(barn,*s,[&]{ Fn<void>(F,m,game); }); else Fn<void>(F,m,game); }
+template<u32 F> static void WithNearest(void* m,u8* game){ // whoever stands nearest to me
+    u8* barn=P(game,0x1e0); Slot* s=Nearest(barn,(float*)(barn+0xc0),false); if(s) Lend(barn,*s,[&]{ Fn<void>(F,m,game); }); else Fn<void>(F,m,game); }
+// Elements meant for the partner's figure (+0x48): first the same for every extra traveller, whose own barn has the game's layout.
+template<u32 F> static void ForOthers(u8* t,u8* game){
+    if(g_loaded&&t[0x48]) for(auto& s:g_s) if(s.shown){ u8 keep[0x70],*barn=P(game,0x1e0); memcpy(keep,t,0x70); *(int*)(s.sh+0x14)=*(int*)(barn+0x14); *(u8**)(game+0x1e0)=s.sh; Fn<void>(F,t,game); *(u8**)(game+0x1e0)=barn; memcpy(t,keep,0x70); }
+    Fn<void>(F,t,game); }
+static void Surf(void* t,u8* game){ if(g_loaded) for(auto& s:g_s) if(s.shown) Fn<void>(0x164860,t,(void*)0,s.d); Fn<void>(0x1647a0,t,game); }
+static void Settings(u8* t,u8* game){ // three of the settings go to the partner's figure as well
+    u8* zone=P(t,0xc8); if(g_loaded&&(!zone||Fn<bool>(0x150880,(void*)(P(game,0x1e0)+LOCAL),zone))) for(auto& s:g_s) if(s.shown){
+        if(t[0x77]) s.d[0x1c6e]=t[0x76]; if(t[0x79]) s.d[0x1c71]=1; if(t[0xc0]) s.d[0x1e40]=t[0xc1]; }
+    Fn<void>(0x17d770,t,game); }
+static void Strand(u8* game,u8* strand,void* all){ // flying pieces of cloth go for the traveller who is nearest to them
+    u8* barn=P(game,0x1e0); Slot* s=Nearest(barn,(float*)(strand+0x10),true); if(s&&Gap2((float*)(s->d+0x2260),(float*)(strand+0x10))<6.25f) Lend(barn,*s,[&]{ Fn<void>(0x25c380,game,strand,all); }); else Fn<void>(0x25c380,game,strand,all); }
+// The glow at the edge of the picture that shows where the partner is: one for every traveller. +0x10 brightness, +0x14 switched off for this frame.
+// The game keeps pictures on the screen by name and a second one of the same name replaces the first, so every traveller's glow has its own.
+static const char* g_glowName;
+static void GlowPicture(const char* name,void* pic,void* at,void* a,void* b,void* c,void* d,bool e){ Fn<void>(0x27fc80,g_glowName?g_glowName:name,pic,at,a,b,c,d,e); }
+static void EdgeGlow(u8* m,u8* game){
+    static __declspec(align(16)) u8 mine[N][0x20]; u8 off=m[0x14]; Fn<void>(0x219630,m,game); u8* barn=P(game,0x1e0);
+    for(int i=0;i<N;i++){ u8* h=mine[i]; if(!g_loaded||!g_s[i].shown||barn[0xa4]){ *(float*)(h+0x10)=0; continue; } h[0x14]=off; static const char* name[]={"rDude1","rDude2","rDude3"}; static_assert(N<=3,"names"); g_glowName=name[i]; Lend(barn,g_s[i],[&]{ Fn<void>(0x219630,h,game); }); g_glowName=0; } }
+// Sand on the body and robe, and the dust when it falls off. State of one traveller: 0x530 bytes, figure at +0, two effects at +0x400 and +0x490,
+// +0x484 and +0x514 effect on, +0x520 joints of the figure looked up.
+__declspec(align(64)) static u8 g_dust[N][0x540]; static u8* g_dustOf[N][2];
+static void DustEnd(){ for(int i=0;i<N;i++){ if(P(g_dust[i],0)) Fn<void>(0x217470,(void*)g_dust[i]); memset(g_dust[i],0,0x540); } }
+static void DustInit(u8* m,u8* game){
+    Fn<void>(0x217120,m,game); DustEnd(); for(int i=0;i<N;i++) if(g_s[i].d){ u8* o=g_dust[i]; *(u8**)o=g_s[i].d;
+        Fn<void>(0x112fc0,(void*)P(game,0xb0),(void*)(o+0x400),"DudeSandDot"); Fn<void>(0x112fc0,(void*)P(game,0xb0),(void*)(o+0x490),"DudeSandSmoke"); } }
+static void DustUpdate(u8* m,u8* game){ // the game's own partner last: the robes of all others share these values
+    u8* barn=P(game,0x1e0); for(int i=0;i<N;i++){ u8 *o=g_dust[i],*d=P(o,0); if(!d) continue; if(!g_loaded||!g_s[i].shown||barn[0xa4]){ o[0x484]=o[0x514]=0; continue; }
+        u8* at[2]={P(d,0x168),P(d,0x210)}; if(memcmp(at,g_dustOf[i],16)){ memcpy(g_dustOf[i],at,16); o[0x520]=0; } Lend(barn,g_s[i],[&]{ Fn<void>(0x215ec0,(void*)o,game); }); }
+    Fn<void>(0x2171e0,m,game); }
 // Swimming and the glow under water: the game sets them for the two it knows.
 static void Swim(u8* t,u8* game){
     Fn<void>(0x1569a0,t,game); u8* mark=P(t,0x48); if(!mark||!g_loaded) return; float top=*(float*)(mark+0x14)-0.5f;
@@ -645,6 +691,9 @@ bool multi::Install(){
     B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
     return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
-      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
+      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
+      Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
+      Virtual(0x163a60,(void*)ForOthers<0x163a60>)&&Virtual(0x163740,(void*)ForOthers<0x163740>)&&Virtual(0x1647a0,(void*)Surf)&&Virtual(0x17d770,(void*)Settings)&&Redirect(0x14a94b,0x25c380,(void*)Strand)&&
+      Virtual(0x219630,(void*)EdgeGlow)&&Redirect(0x219d37,0x27fc80,(void*)GlowPicture)&&Virtual(0x217120,(void*)DustInit)&&Virtual(0x2171e0,(void*)DustUpdate)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
       Redirect(0x199247,0x19a560,(void*)AttackHit)&&Redirect(0x198f00,0x19a960,(void*)AttackPull)&&Virtual(0x1b0d00,(void*)RailStart)&&Virtual(0x1b0e60,(void*)RailUpdate)&&Virtual(0x1986f0,(void*)AttackStart)&&Virtual(0x198a90,(void*)AttackUpdate)&&Virtual(0x19b1d0,(void*)AttackChoice)&&Virtual(0x1bdd90,(void*)GuardUpdate)&&Redirect(0x246546,0x87ad0,(void*)BodyBalls)&&Redirect(0x17942f,0x179630,(void*)ClothSing)&&Redirect(0x16545a,0x165650,(void*)ClothTouch)&&Redirect(0x165c83,0x150880,(void*)AnyInside)&&Redirect(0xa98cb,0x273200,(void*)SetCenter)&&Redirect(0xa9a02,0x273200,(void*)SetCenter)&&Virtual(0x2152a0,(void*)LinkInit)&&Virtual(0x2155f0,(void*)LinkUpdate)&&Virtual(0x21aa70,(void*)MenuUpdate)&&Virtual(0x21d980,(void*)FarewellStart)&&Virtual(0x21d9c0,(void*)FarewellUpdate)&&Replace(0x155710,trig,sizeof trig,(void*)SendTrigger); }
 void multi::WatchCrashes(){ B=(u8*)GetModuleHandleA(0); AddVectoredExceptionHandler(1,Crash); }
