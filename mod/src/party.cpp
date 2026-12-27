@@ -199,7 +199,7 @@ int party::PullTo(){ if(!g_party||!g_host) return -1; Mate* m=Find(g_host); if(!
 void party::SetSpot(const float* p){ bool on=p!=0; if(on) memcpy(g_spot,p,12); if(on!=g_still){ g_still=on; if(g_party) SendState(); } }
 bool party::SpotOfHost(float* p){ if(!g_party||!g_beside) return false; Mate* m=Find(g_beside); if(!m){ g_beside=0; return false; } if(!m->still||GetTickCount64()-m->moved<1500||m->level<0||m->level!=g_level) return false; memcpy(p,m->spot,12); return true; }
 void party::AtHost(){ g_beside=0; if(g_party) SendState(); }
-uint64_t party::HostToReach(){ if(g_beside&&GetTickCount64()-g_besideAt>60000){ Log("[party] no way to the host for a minute"); g_beside=0; } Mate* m=Find(g_beside); return m&&GetTickCount64()-m->moved>1500&&m->level==g_level?g_beside:0; } // no surprise jump minutes later
+uint64_t party::HostToReach(){ if(g_beside&&GetTickCount64()-g_besideAt>(g_level==7?180000u:60000u)){ /* 7: the Summit opens with 85 s of its own */ Log("[party] no way to the host for a while"); g_beside=0; } Mate* m=Find(g_beside); return m&&GetTickCount64()-m->moved>1500&&m->level==g_level?g_beside:0; } // no surprise jump minutes later
 void party::Join(u64 l,u64 host){ if(!g_ready||g_joining||!l||l==g_party) return; Leave(); g_asked=host; DropGameLobby(); g_joining=true; u64 h=Call<u64>(S.mm,mmJoin,l); S.regRes(&g_join,h); }
 
 void party::Pump(){

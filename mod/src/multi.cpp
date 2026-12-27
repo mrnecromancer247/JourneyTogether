@@ -672,6 +672,20 @@ static bool PatchVisible(){
     if(!Near()) return false; u8* t=g_near+2048; memcpy(t,code,sizeof code); Jump(t+sizeof code,B+0x85bd0);
     u8* s=B+0x8a171; if(s[0]!=0xE8||s+5+*(int*)(s+1)!=B+0x85bd0){ Log("[multi] unexpected code at 8a171"); return false; }
     DWORD o; VirtualProtect(s,5,PAGE_EXECUTE_READWRITE,&o); *(int*)(s+1)=(int)(t-(s+5)); VirtualProtect(s,5,o,&o); FlushInstructionCache(GetCurrentProcess(),s,5); return true; }
+// The game's own crash (1e03d9, seen on the Summit with four, 27.12.2026): cloth looks for points that touch each other in a grid of 8x8x8 cells laid
+// around the piece. The main thread may move the piece along with its traveller meanwhile; a small crumpled piece then has points outside the
+// grid, and what is read for "cell 8" is another number. The cell is now kept inside wherever it is worked out. xmm15 is 0 there.
+static bool PatchGrid(){
+    if(getenv("JT_NOGRID")) return true; if(!Near()) return false; u8* c=g_near+3968;
+    struct Site { u32 at; int n; u8 was[9]; int m; u8 now[32]; int k79[2]; } sites[]={ // k79: where the address of the game's four 7.9 (68c7d0) goes
+        {0x1dfc5f,6,{0x0F,0x5D,0xDE,0x0F,0x28,0xCB},10,{0x0F,0x5D,0xDE, 0x41,0x0F,0x5F,0xDF, 0x0F,0x28,0xCB},{0,0}},
+        {0x1e007b,9,{0x44,0x0F,0x59,0xC7,0x44,0x0F,0x29,0x45,0x20},21,{0x44,0x0F,0x59,0xC7, 0x44,0x0F,0x5D,0x05,0,0,0,0, 0x45,0x0F,0x5F,0xC7, 0x44,0x0F,0x29,0x45,0x20},{8,0}},
+        {0x1e01fa,8,{0x41,0x0F,0x59,0xF0,0x41,0x0F,0x59,0xC8},30,{0x41,0x0F,0x59,0xF0, 0x41,0x0F,0x59,0xC8, 0x0F,0x5D,0x35,0,0,0,0, 0x0F,0x5D,0x0D,0,0,0,0, 0x41,0x0F,0x5F,0xF7, 0x41,0x0F,0x5F,0xCF},{11,18}}};
+    for(auto& s:sites) if(memcmp(B+s.at,s.was,s.n)){ Log("[multi] unexpected code at %x",s.at); return false; }
+    for(int i=0;i<4;i++) if(((float*)(B+0x68c7d0))[i]!=7.9f){ Log("[multi] unexpected number at 68c7d0"); return false; }
+    for(auto& s:sites){ u8 *t=c,*w=B+s.at; memcpy(t,s.now,s.m); for(int k:s.k79) if(k) *(int*)(t+k)=(int)(B+0x68c7d0-(t+k+4)); c=t+s.m; *c++=0xE9; *(int*)c=(int)(w+s.n-(c+4)); c+=4;
+        DWORD o; VirtualProtect(w,s.n,PAGE_EXECUTE_READWRITE,&o); memset(w,0x90,s.n); w[0]=0xE9; *(int*)(w+1)=(int)(t-(w+5)); VirtualProtect(w,s.n,o,&o); FlushInstructionCache(GetCurrentProcess(),w,s.n); }
+    return true; }
 static bool Virtual(u32 rva,void* hook){ // replace a virtual function in the class tables
     auto nt=(IMAGE_NT_HEADERS*)(B+((IMAGE_DOS_HEADER*)B)->e_lfanew); auto sec=IMAGE_FIRST_SECTION(nt); int n=0;
     for(int i=0;i<nt->FileHeader.NumberOfSections;i++) if(!memcmp(sec[i].Name,".rdata",6)) for(u64 *q=(u64*)(B+sec[i].VirtualAddress),*e=(u64*)((u8*)q+(sec[i].Misc.VirtualSize&~7));q<e;q++) if(*q==(u64)(B+rva)){
@@ -729,13 +743,15 @@ static void Stones(u8* barn,float dt,u8* dudes,u64 a,u64 b,u64 c,u64 d,u64 e){
 // A guest appears beside the friend who invited them. The host says when that is safe: they have been on the ground for a second (dude +0x57 = in the air; walking and sliding are fine) and are not where
 // the level has seated them (altars, visions). The place is one the host has just walked over, two metres back, so there is ground.
 static void Beside(u8* game,ULONGLONG now,ULONGLONG calm){
-    float* me=(float*)(P(game,0x1e0)+0xc0); struct Step{ float p[3]; }; static std::vector<Step> trail; static float at[3],seat[3]; static ULONGLONG since,seated,tried,flew; static int tries; bool air=me[0]!=me[0]||((u8*)me)[0x47]; if(air) flew=now;
+    float* me=(float*)(P(game,0x1e0)+0xc0); struct Step{ float p[3]; }; static std::vector<Step> trail; static float at[3],seat[3]; static ULONGLONG since,seated,tried,flew; static int tries; static bool up;
+    // The Summit: its white opening leads everybody by itself for some 85 s up to the place where the flight begins (207 155 -4); after that all fly or float there, hardly anybody stands.
+    bool summit=!strcmp((const char*)(game+0x1c02f0),"Level_Summit"),air=me[0]!=me[0]||(((u8*)me)[0x47]&&!summit); if(calm<200) up=false; if(summit&&me[1]>150&&me[2]<10) up=true; if(air||(summit&&!up)) flew=now;
     if(calm<200){ trail.clear(); since=now; tries=0; memcpy(at,me,12); memcpy(seat,me,12); }
     if(seated!=g_seated||now-g_seated<3000){ seated=g_seated; memcpy(seat,me,12); }
     if(Flat(at,me)>.3f||fabsf(at[1]-me[1])>.3f){ since=now; memcpy(at,me,12); if(!air&&(trail.empty()||Flat(trail.back().p,me)>.5f)){ Step s; memcpy(s.p,me,12); trail.push_back(s); if(trail.size()>40) trail.erase(trail.begin()); } }
     bool still=now-since>1000; float spot[3]={me[0]+.7f,me[1],me[2]}; for(size_t i=trail.size();i--;) if(Flat(trail[i].p,me)>=2){ if(Flat(trail[i].p,me)<4&&fabsf(trail[i].p[1]-me[1])<1.5f) memcpy(spot,trail[i].p,12); break; }
     party::SetSpot(now-flew>1000&&calm>2000&&Flat(seat,me)>2?spot:0);
-    u64 host=party::HostToReach(); if(!host||!g_game) return; float* he=Where(host); if(he&&Flat(he,me)<15&&fabsf(he[1]-me[1])<15){ Log("[multi] beside the host"); party::AtHost(); return; }
+    u64 host=party::HostToReach(); if(!host||!g_game||(summit&&!up)) return; float* he=Where(host); if(he&&Flat(he,me)<15&&fabsf(he[1]-me[1])<15){ Log("[multi] beside the host"); party::AtHost(); return; }
     float to[4]={0,0,0,1}; if(calm<4000||(!still&&calm<15000)||now-tried<4000||!party::SpotOfHost(to)) return; // the level's own opening steps come first
     float gap=Flat(to,me); if(++tries>3){ Log("[multi] could not get to the host"); party::AtHost(); return; }
     Log("[multi] host is %.0f m away, going there: %.1f %.1f %.1f",gap,to[0],to[1],to[2]); to[1]+=.6f; tried=now; u8* d=P(game,0x1e0)+LOCAL; memcpy(d+0x10,to,16); memset(d+0x20,0,16); *(u32*)(d+0xcc)=0; Fn<void>(0x87880,(void*)(d+0x9b38)); } // as the game's own DebugTeleport (0xabad0), only not in front of the camera
@@ -777,7 +793,7 @@ static void MenuUpdate(u8* menu,u8* game){
             if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
     if(want<0) to=-1; Fn<void>(0x21aa70,menu,game); }
 bool multi::Install(){
-    B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
+    B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()||!PatchGrid()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
     return Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
       Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
