@@ -365,7 +365,7 @@ static void ClothIn(u8* game,u32 i,u64 from){
     Log("[multi] scarves %u set free by %llu%s",i,from,t[9]?"":", not waiting here yet"); g_freed[t]|=Told; }
 // Frozen cloth on the mountain (FrozenCloth, class 0x66bae8) thaws strip by strip near a song or a traveller and stays thawed, but again only where it is
 // simulated: who came later found it frozen. The warmth of every strip is read where the game's own NetworkCloth (0x176eb0) reads it, and a strip that
-// thawed is warmed for the others the way that element does it: +0xcc8 at least so warm, +0xccc obey.
+// thawed by a quarter is warmed whole for everybody the way that element does it: +0xcc8 at least so warm, +0xccc obey.
 struct Strip { u8* at; u16 el; u8 cloth, no; }; static std::map<u32,bool> g_warm; // strips that thawed here
 template<class T> static void EachStrip(u8* game,T f){
     u8* tb=P(game,0x258); for(u32 i=0,n=*(u32*)(tb+0x4008);i<n&&i<2048;i++){ u8* t=*(u8**)(tb+8+i*8); if(!t||*(u8**)t!=B+0x66bae8) continue; u8* l=P(t,0x48); if(!l) continue; u8** o=(u8**)P(l,8);
@@ -373,8 +373,8 @@ template<class T> static void EachStrip(u8* game,T f){
 static void ShareThaw(u8* game){
     static ULONGLONG last,full; ULONGLONG now=GetTickCount64(); u64 f[3]; int c; if(now-last<300||!g_loaded||!party::Active()||!(c=party::Friends(f))||strcmp((const char*)(game+0x1c02f0),"Level_Mountain")) return; last=now;
     u8* w=P(game,0x108); bool all=now-full>5000; if(all) full=now; std::vector<u8> m(sizeof(Head)); Head h=MakeHead(mCloth,game); memcpy(&m[0],&h,sizeof h); int fresh=0;
-    EachStrip(game,[&](Strip s){ long long i=(s.at-w-0x80)/0xd00+(long long)*(u32*)(w+0x666d60)*0x300; if(i<0||i>=0x900||s.at[0xccc]) return; u8* e=w+0x5e80a0+i*0xb0; u32 id=s.el|s.cloth<<16|s.no<<24;
-        bool had=g_warm.count(id)!=0; if(!had&&(!e[0xa1]||!s.at[0xc68]||!(*(float*)(e+0x78)>.5f))) return; if(!had){ g_warm[id]=true; fresh++; } if((!had||all)&&m.size()<1000) m.insert(m.end(),(u8*)&id,(u8*)&id+4); });
+    EachStrip(game,[&](Strip s){ long long i=(s.at-w-0x80)/0xd00+(long long)*(u32*)(w+0x666d60)*0x300; if(i<0||i>=0x900) return; u8* e=w+0x5e80a0+i*0xb0; u32 id=s.el|s.cloth<<16|s.no<<24;
+        bool had=g_warm.count(id)!=0; if(!had&&s.at[0xccc]) return; if(!had&&(!e[0xa1]||!s.at[0xc68]||!(*(float*)(e+0x78)>.25f))) return; if(!had){ g_warm[id]=true; fresh++; } *(float*)(s.at+0xcc8)=1; s.at[0xccc]=1; /* the whole strip, here too, so that all see the same */ if((!had||all)&&m.size()<1000) m.insert(m.end(),(u8*)&id,(u8*)&id+4); });
     if(fresh) Log("[multi] %d frozen strips thawed here",fresh); if(m.size()>sizeof h) for(int i=0;i<c;i++) party::Send(f[i],&m[0],(u32)m.size(),true); }
 static void ThawIn(u8* game,const u8* p,const u8* e){
     std::map<u32,bool> ids; for(;p+4<=e;p+=4){ u32 id; memcpy(&id,p,4); ids[id]=true; } int n=0;
