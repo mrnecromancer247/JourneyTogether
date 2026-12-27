@@ -50,7 +50,7 @@ static void* Keeping(void* hook){
 struct Stream { int bit, pad; u8 *cur, *start; u32 size, write; int b2, p2; u8 *c2, *s2; u32 z2, w2; };
 static Stream Open(u8* buf,u32 n,bool write){ Stream s={0,0,buf,buf,n,(u32)write,0,0,0,0,0,1}; return s; }
 static u32 Used(const Stream& s){ return (u32)(s.cur-s.start)+(s.bit>0); }
-enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6, mLeave=7, mDrop=8, mShown=9, mFound=10, mCloth=11 };
+enum { mState=1, mVars=2, mTrigger=3, mSong=4, mAim=5, mSat=6, mLeave=7, mDrop=8, mShown=9, mFound=10, mCloth=11, mFade=12 };
 #pragma pack(push,1)
 struct Head { u8 type, epoch; u16 seq; int level; };
 #pragma pack(pop)
@@ -112,7 +112,7 @@ static void SignOff(){ // the sign above a singer is only moved and faded while 
 static void HalfIn(u8* barn,bool shows){
     static ULONGLONG since,last; ULONGLONG now=GetTickCount64(); if(now-last>2000) since=0; last=now; if(!shows||!party::GameConnected()||barn[0xa2]||barn[0xa4]){ since=0; return; }
     if(!since) since=now; else if(now-since>3000){ since=0; barn[0xa1]=1; barn[0xa2]=1; Log("[multi] partner was missing here only, brought in"); } }
-static void SymbolIn(u8* game,const u8* p); static void FoundIn(u8* game,u64 who,u32 id); static void ClothIn(u8* game,u32 i,u64 from); static void ClothForget(); static void ThawIn(u8* game,const u8* p,const u8* e); static void ShareThaw(u8* game); static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000,RIDE=0x40000000; static void LiftIn(u32 id,u64 who);
+static void SymbolIn(u8* game,const u8* p); static void FoundIn(u8* game,u64 who,u32 id); static void ClothIn(u8* game,u32 i,u64 from); static void ClothForget(); static void ThawIn(u8* game,const u8* p,const u8* e); static void ShareThaw(u8* game); static void FadeIn(u8* game,const u8* p,const u8* e); static void AimIn(u32 attack,u64 who); static void HitIn(u32 attack,u64 who); static const u32 HIT=0x80000000,RIDE=0x40000000; static void LiftIn(u32 id,u64 who);
 // Some events are played only on the partner's copy and take the partner's figure over ("the other one sits at the altar now, lead them there").
 // When such an event comes from somebody of another pair, it would take over the wrong traveller: ours. Extra travellers just follow the network.
 static bool AboutPartner(u8* t){
@@ -129,6 +129,7 @@ static void Receive(u8* game){
         else if(h.type==mDrop&&here&&n==sizeof h+12) SymbolIn(game,p);
         else if(h.type==mCloth&&here&&n==sizeof h+2) ClothIn(game,*(u16*)p,from);
         else if(h.type==mCloth&&here&&n>=sizeof h+4) ThawIn(game,p,b+n);
+        else if(h.type==mFade&&h.level==*(int*)(barn+0x14)&&n>=sizeof h+2) FadeIn(game,p,b+n);
         else if(h.type==mFound&&here&&n==sizeof h+4) FoundIn(game,from,*(u32*)p);
         else if(h.type==mSat&&n==sizeof h+1) SatIn(game,from,h.level==*(int*)(barn+0x14)?p[0]:0);
         else if(h.type==mLeave&&n==sizeof h+10&&h.level==*(int*)(barn+0x14)) LeaveIn(game,from,p);
@@ -208,7 +209,15 @@ static void UpdateLocal(u8* me,u8* game,void* dir,void* cam,u8* other,u8 f){ // 
 // The visions after an altar and the white scene that opens the Summit are for one traveller: the game takes the partner's figure over and
 // parks it far away, though the partner is in truth close by. Hide everybody else who is close for as long. The walk into the light
 // at the very end is different: there the partner is only led behind the camera, and the others stay visible.
+// Everybody is alone in a vision (the user's wish; the Canyon showed all four in one heap). From the moment all sit, as soon as the screen is covered,
+// until the altar gives the controls back, the game's own partner is taken over as well (+0xa3, what HijackRemotePlayer sets) and put far below.
+static ULONGLONG g_visionAt, g_covered; static bool g_alone; static bool Bound(u8* game);
+static void Vision(u8* barn,u8* game){
+    if(!g_visionAt) return; static bool held; ULONGLONG now=GetTickCount64(),t=now-g_visionAt; bool bound=Bound(game); if(t<100) held=false; held|=bound; if(!party::Active()||t>240000||(t>5000&&!bound&&(held||t>20000))){ Log("[multi] the vision is over after %llu ms",t); g_visionAt=0; g_alone=false; return; }
+    if(!g_alone&&((g_covered>=g_visionAt&&now>=g_covered)||t>30000)){ g_alone=true; Log("[multi] alone in the vision, %llu ms after it began",t); }
+    if(!g_alone||!party::GameConnected()||!(barn[0xa2]||barn[0xa4])) return; barn[0xa3]=1; if(!barn[0xa4]) return; u8* d=barn+REMOTE; float to[4]; memcpy(to,barn+0xc0,16); to[1]-=300; for(int at:{0x10,0x90,0x1bf0}) memcpy(d+at,to,16); memset(d+0x20,0,16); memset(d+0x1c00,0,16); }
 static bool Hidden(u8* barn,u8* game,Slot& s){
+    if(g_alone) return true;
     float *me=(float*)(barn+0xc0),*mate=(float*)(barn+0x14700),*they=(float*)(s.sh+0x28d30); if(!barn[0xa4]||(me[1]>400&&!strcmp((const char*)(game+0x1c02f0),"Level_Summit"))) return false;
     auto away=[&](float* p){ float r=0; for(int i=0;i<3;i++) r+=(p[i]-me[i])*(p[i]-me[i]); return r>60.f*60.f; }; return away(mate)&&!away(they); }
 // The game's own rare crash in fmod64 at level changes: the main thread deletes a level's sound bank (Sound::release, then the memory the
@@ -224,7 +233,7 @@ static bool DelayBanks(){ // the only place that names the deleting function: le
     u8* t=g_near+g_nearUsed; g_nearUsed+=16; Jump(t,(void*)DropBank); DWORD o; VirtualProtect(s,7,PAGE_EXECUTE_READWRITE,&o); *(int*)(s+3)=(int)(t-(s+7)); VirtualProtect(s,7,o,&o); FlushInstructionCache(GetCurrentProcess(),s,7); return true; }
 static void Update(u8* barn,u8* game){
     FreeBanks(); if(g_loaded) SignOff();
-    if(g_watch>0) g_watch--; POINT("before barn update"); MoveShells(P(game,0xf0)); static ULONGLONG recount; if(g_loaded&&barn[0xa2]) Recount(barn+REMOTE,*(u32*)(barn+0x28d98),recount); Fn<void>(0x118030,barn,game); POINT("after barn update"); if(!g_loaded) return; u8* time=P(game,0x68); u8* q=P(game,0x178); u8* me=barn+LOCAL;
+    if(g_watch>0) g_watch--; POINT("before barn update"); MoveShells(P(game,0xf0)); static ULONGLONG recount; if(g_loaded&&barn[0xa2]) Recount(barn+REMOTE,*(u32*)(barn+0x28d98),recount); Fn<void>(0x118030,barn,game); POINT("after barn update"); if(!g_loaded) return; u8* time=P(game,0x68); u8* q=P(game,0x178); u8* me=barn+LOCAL; Vision(barn,game);
     for(auto& s:g_s){ int i=(int)(&s-g_s); u8 *sh=s.sh,*d=s.d; Dress(d,barn+REMOTE,game);
         bool on=s.who&&s.have&&GetTickCount64()-s.last<5000&&*(int*)(sh+0x64)==*(int*)(barn+0x14)&&d[0x1479]&&!Hidden(barn,game,s);
         if(on&&!s.shown){ g_watch=45; POINT("before reset"); Fn<void>(0xa45d0,(void*)d); sh[0xa1]=1; sh[0xa2]=1; int own=*(int*)(me+0x74); *(int*)(d+0x74)=(own+1+i*6+(int)(s.who%6))%20; SendVars(game,s.who,true); Log("[multi] slot %d appears at %.1f %.1f %.1f",i,*(float*)(sh+0x28d30),*(float*)(sh+0x28d34),*(float*)(sh+0x28d38)); }
@@ -420,7 +429,7 @@ static u8* Seat(u8* t,float* pos,bool pair,bool host){
 static float g_aside; // how far from the first level's starting spot I have been put
 static bool g_sat; static std::vector<u8*> g_held,g_inBranch; static std::map<u64,ULONGLONG> g_satAt;
 static u8* g_ring; static ULONGLONG g_satSince, g_rose; static bool g_rising, g_letGo; static std::vector<u8*> g_bound; // g_ring: the zone that seated me; g_bound: elements that hold my controls
-static void ForgetSeats(){ g_sat=g_rising=g_letGo=false; g_aside=0; g_ring=0; g_rose=0; g_held.clear(); g_inBranch.clear(); g_satAt.clear(); g_bound.clear(); }
+static void ForgetSeats(){ g_visionAt=0; g_alone=false; g_sat=g_rising=g_letGo=false; g_aside=0; g_ring=0; g_rose=0; g_held.clear(); g_inBranch.clear(); g_satAt.clear(); g_bound.clear(); }
 static std::map<u32,void*> g_virtual; // functions the mod has replaced in the class tables
 static bool Updates(u8* e,u32 rva){ void* f=*(void**)(*(u8**)e+0x10); if(f==(void*)(B+rva)) return true; auto i=g_virtual.find(rva); return i!=g_virtual.end()&&f==i->second; } // the kind of an element, by its own function or the mod's in its place
 static int Standing(u8* game){ // how many of the party are in my level and not seated yet
@@ -429,10 +438,12 @@ static int Standing(u8* game){ // how many of the party are in my level and not 
         auto a=g_satAt.find(f[i]); if(in&&(a==g_satAt.end()||now-a->second>4000)) n++; } return n; }
 static void TellSeat(u8* game,u8 how){ // 0 = not seated, 1 = seated, 2 = everybody sits, the vision begins
     u8 b[sizeof(Head)+1]; Head h=MakeHead(mSat,game); memcpy(b,&h,sizeof h); b[sizeof h]=how; u64 f[3]; int c=party::Friends(f); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true); }
-static void Begin(){ if(g_held.empty()) return; std::vector<u8*> go; go.swap(g_held); Log("[multi] everybody sits: the vision begins"); for(u8* e:go) (*(void(***)(void*))e)[5](e); }
+static void Begin(){ if(g_held.empty()) return; std::vector<u8*> go; go.swap(g_held); Log("[multi] everybody sits: the vision begins"); g_visionAt=GetTickCount64(); g_alone=false; for(u8* e:go) (*(void(***)(void*))e)[5](e); }
 // While others are still to come, a push of the stick makes me stand up again. What seated me is made ready to do it once more: elements are
 // started once (+0xa = may still start), and the zone (+0x62 = I am inside) reacts only after I have left it and come back.
 template<class F> static void EachStep(u8* list,int deep,F f){ if(list) for(u64 i=0;i<*(u64*)(list+0x10)&&i<16;i++){ u8* e=Fn<u8*>(0xc2bd0,(void*)(*(u8***)(list+8))[i]); if(!e) continue; f(e); if(deep&&Updates(e,0x15be60)) EachStep(P(e,0x48),deep-1,f); } }
+static bool Bound(u8* game){ // does the altar still hold my controls: SetDudeIMParams with no steering, no jump and no song, "for ever" (+0x6c seconds)
+    u8* tb=P(game,0x258); for(u32 i=0,n=*(u32*)(tb+0x4008);i<n&&i<2048;i++){ u8* t=*(u8**)(tb+8+i*8); if(t&&t[9]&&Updates(t,0x17d770)&&*(float*)(t+0x6c)>1e5f&&t[0x4c]&&*(float*)(t+0x48)==0&&t[0x4e]&&!t[0x4d]&&t[0x52]&&!t[0x51]) return true; } return false; }
 static void StandUp(u8* game){
     u8* moves=P(game,0x1e0)+LOCAL+0xa390; Fn<void>(0xae650,moves); Fn<void>(0xaea60,moves,(const char*)"StopMed"); g_sat=false; g_rising=true; g_rose=GetTickCount64(); g_held.clear(); g_inBranch.clear(); g_bound.clear();
     EachStep(P(g_ring,0x50),2,[](u8* e){ if(Updates(e,0x15be60)) e[0xa]=1; else if(Updates(e,0x16f000)&&P(e,0xd8)) EachStep(P(e,0xd8),1,[](u8* x){ if(Updates(x,0x15be60)) x[0xa]=1; }); else if(Updates(e,0x17d770)&&e[9]) g_bound.push_back(e); });
@@ -794,7 +805,8 @@ static const char* const names[]={"Graveyard","Barrens","Desert","Canyon","Cave"
 // out is an element (ChangeLevel, 0x15c350): name +0x48, save +0x68, seconds until saving +0x6c and leaving +0x70, seconds passed +0x78.
 // The others get one of ours that does the same with their own traveller, so their progress is saved as well.
 __declspec(align(16)) static u8 g_exit[0x80]; static u8* g_ownExit; static int g_exitTo=-1; static u64 g_lead; static bool g_follow, g_playing; static ULONGLONG g_followed;
-static void ForgetExit(){ g_ownExit=0; g_exitTo=-1; g_follow=false; }
+static void ForgetFades();
+static void ForgetExit(){ ForgetFades(); g_ownExit=0; g_exitTo=-1; g_follow=false; }
 // The last walk into the light is everybody's own: there nobody is taken along. The game parts the pair in the credits, so who arrives later would lose
 // the achievement for one companion all the way (9). Whether it is earned is asked when the friend goes, and kept until the own walk ends; 7 is for
 // ending the journey in company. 0x189b00 is the game's own element: number +0x48, keep until the next journey begins +0x4c; the list is at 0x3cb7950.
@@ -802,13 +814,29 @@ static bool g_owed;
 static bool Award(u8* game,int id,bool keep){
     int &n=*(int*)(B+0x3cb79d0),*list=(int*)(B+0x3cb7950),was=n; if(was<0||was>24) return false; for(int i=0;i<was;i++) if(list[i]==id) return true;
     __declspec(align(16)) u8 e[0x80]={}; e[9]=1; *(int*)(e+0x48)=id; e[0x4c]=1; Fn<void>(0x189b00,(void*)e,game); bool got=n>was; if(got&&!keep) n=was; return got; }
+// The one who walks into the light sees the screen fade to black or white: elements of the level that start with the exit (HudAddElement 0x171100: picture +0x68,
+// width +0x94, seconds in all +0x9c, fading in +0xa0; SetClearColor 0x17cb40). Those who come along got a hard cut instead, so the same ones are started there.
+static std::vector<std::pair<u16,ULONGLONG>> g_fades; static size_t g_fadesSent;
+static void ForgetFades(){ g_fades.clear(); g_fadesSent=0; }
+static bool Covers(u8* t){ const char* pic=*(u64*)(t+0x80)>15?*(char**)(t+0x68):(char*)t+0x68; return (!strcmp(pic,"White")||!strcmp(pic,"Black"))&&*(float*)(t+0x94)>3.4f&&*(float*)(t+0xa8)>.9f; }
+static void SendFades(u8* game){
+    if(!g_ownExit||g_fadesSent>=g_fades.size()) return; u8 b[sizeof(Head)+32]; Head h=MakeHead(mFade,game); memcpy(b,&h,sizeof h); u32 n=sizeof h; ULONGLONG now=GetTickCount64();
+    for(;g_fadesSent<g_fades.size();g_fadesSent++) if(now<g_fades[g_fadesSent].second&&n+2<=sizeof b){ memcpy(b+n,&g_fades[g_fadesSent].first,2); n+=2; } if(n==sizeof h) return;
+    u64 f[3]; int c=party::Friends(f); for(int i=0;i<c;i++) party::Send(f[i],b,n,true); Log("[multi] the others see the screen fade too (%d)",(int)(n-sizeof h)/2); }
+template<u32 F> static void Fade(u8* t,u8* game){
+    if(t[9]&&(F==0x17cb40||Covers(t))){ if(F==0x171100) g_covered=GetTickCount64()+(ULONGLONG)(*(float*)(t+0xa0)*1000); if(!g_follow){ if(g_fades.size()>200) { g_fades.clear(); g_fadesSent=0; } g_fades.push_back({*(u16*)(t+0x10),GetTickCount64()+(ULONGLONG)(1000*(F==0x171100?(std::min)(*(float*)(t+0x9c),30.f):30.f))}); /* until when it lasts: on the mountain it starts 12 s before the exit */ } }
+    Fn<void>(F,t,game); if(g_loaded&&party::Active()) SendFades(game); }
+static void FadeIn(u8* game,const u8* p,const u8* e){
+    if(!g_follow||g_exitTo<0) return; u8* tb=P(game,0x258); for(;p+2<=e;p+=2){ u16 i; memcpy(&i,p,2); u8* t=i<*(u32*)(tb+0x4008)?*(u8**)(tb+8+i*8):0; if(!t) continue; bool hud=Updates(t,0x171100); if(!hud&&!Updates(t,0x17cb40)) continue;
+        if(hud){ if(!Covers(t)) continue; float left=*(float*)(g_exit+0x70)-*(float*)(g_exit+0x78)-.2f; *(float*)(t+0xa0)=(std::min)(*(float*)(t+0xa0),(std::max)(left,.3f)); } // be done before the level goes
+        (*(void(***)(void*))t)[5](t); Log("[multi] the screen fades here too (%u)",i); } }
 static const char TOGETHER[]="Journeying to the Next Level Together";
 static void LeaveLevel(u8* t,u8* game){
     if(g_follow){ t[9]=0; return; } const char* n=*(u64*)(t+0x60)>15?*(char**)(t+0x48):(char*)t+0x48; int to=-1; for(int i=0;i<9;i++) if(!strncmp(n,"Level_",6)&&!strcmp(n+6,names[i])) to=i;
     u64 f[3]; int c=party::Friends(f); if(g_loaded&&c&&to>=0&&g_ownExit!=t&&to!=*(int*)(P(game,0x1e0)+0x14)){ g_ownExit=t; g_exitTo=to; g_lead=party::Self();
         u8 b[sizeof(Head)+10]; Head h=MakeHead(mLeave,game); memcpy(b,&h,sizeof h); b[sizeof h]=(u8)to; b[sizeof h+1]=t[0x68]; memcpy(b+sizeof h+2,t+0x6c,8); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true);
         if(to==8){ bool same=Award(game,9,true); if(!same&&g_owed){ int &k=*(int*)(B+0x3cb79d0); if(k>=0&&k<=24){ ((int*)(B+0x3cb7950))[k++]=9; same=true; } } g_owed=false; Log("[multi] the last light: in company %d, same companion %d",Award(game,7,true),same); }
-        else { Log("[multi] leaving for %s, everybody comes along",n); party::Say(TOGETHER); } }
+        else { Log("[multi] leaving for %s, everybody comes along",n); party::Say(TOGETHER); g_fadesSent=0; SendFades(game); } }
     Fn<void>(0x15c350,t,game); }
 static void LeaveIn(u8* game,u64 who,const u8* p){
     int to=p[0]; float when[2]; memcpy(when,p+2,8); if(!g_loaded||!g_playing||to>8||to==g_exitTo||(g_exitTo>=0&&g_lead<who)||to==*(int*)(P(game,0x1e0)+0x14)||!(when[0]>=0&&when[0]<30&&when[1]>=0&&when[1]<30)) return; // two doors at once: the lowest id decides
@@ -843,7 +871,7 @@ bool multi::Install(){
       Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
       Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
       Virtual(0x163a60,(void*)ForOthers<0x163a60>)&&Virtual(0x163740,(void*)ForOthers<0x163740>)&&Virtual(0x1647a0,(void*)Surf)&&Virtual(0x17d770,(void*)Settings)&&Redirect(0x14a94b,0x25c380,(void*)Strand)&&
-      Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x167d30,(void*)ClothColour)&&Virtual(0x1b5920,(void*)Kiss)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
+      Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x167d30,(void*)ClothColour)&&Virtual(0x171100,(void*)Fade<0x171100>)&&Virtual(0x17cb40,(void*)Fade<0x17cb40>)&&Virtual(0x1b5920,(void*)Kiss)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
       Redirect(0x1a68fe,0x19fc70,(void*)FishFriend)&&Redirect(0x1a0674,0x19fc70,(void*)FishFriend)&&Redirect(0x1a5c89,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4d81,0x19fc70,(void*)FishFriend)&&Redirect(0x1a352e,0x19fc70,(void*)FishFriend)&&Redirect(0x1a11ab,0x19fc70,(void*)FishFriend)&&Redirect(0x1a6290,0x19fc70,(void*)FishFriend)&&Redirect(0x1a2696,0x19fc70,(void*)FishFriend)&&Redirect(0x1a1108,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4f53,0x19fc70,(void*)FishFriend)&&
       Virtual(0x18cc70,(void*)TrailPlace)&&Virtual(0x177450,(void*)Disconnect)&&Virtual(0x170cd0,(void*)Hijack)&&Virtual(0x174510,(void*)TrailSize)&&Virtual(0x220420,(void*)Symbols)&&Redirect(0x13d08d,0x13ce20,(void*)Found)&&Redirect(0x13b3ab,0x13ce20,(void*)FoundByMate)&&Redirect(0xc4898,0xc48d0,(void*)FxPlace)&&
       Virtual(0x219630,(void*)EdgeGlow)&&Redirect(0x219d37,0x27fc80,(void*)GlowPicture)&&Virtual(0x217120,(void*)DustInit)&&Virtual(0x2171e0,(void*)DustUpdate)&&Virtual(0x17edd0,(void*)WaterGlow)&&Redirect(0x16f268,0x16ff10,(void*)Seat)&&Replace(0x9b5e0,own,8,Keeping((void*)OthersCreature))&&Redirect(0x1987d5,0x19aa90,(void*)PickTarget)&&Redirect(0x19b304,0x19aa90,(void*)PickTarget)&&Redirect(0x198b5c,0x9c370,(void*)AimMark)&&Redirect(0x1987c4,0x9c370,(void*)AimMark)&&
