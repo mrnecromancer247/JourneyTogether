@@ -225,7 +225,8 @@ static void* Wrap(void* real,int slots){
 static u64* FakeGetSteamID(void*,u64* out){ *out=local::SelfId(); return out; }
 static bool Yes(){ return true; }
 void* local::WrapUser(void* r){ static void* w; if(!w){ w=Wrap(r,32); ((Proxy*)w)->vt[2]=(void*)FakeGetSteamID; } return w; }
-void* local::WrapStats(void* r){ static void* w; if(!w){ w=Wrap(r,48); for(int i:{3,4,5,7,8,10,21}) ((Proxy*)w)->vt[i]=(void*)Yes; } return w; }
+static bool Achieved(void*,const char* name){ Log("[local] achievement %s",name); return true; } // never goes to Steam from a test copy
+void* local::WrapStats(void* r){ static void* w; if(!w){ w=Wrap(r,48); for(int i:{3,4,5,7,8,10,21}) ((Proxy*)w)->vt[i]=(void*)Yes; ((Proxy*)w)->vt[7]=(void*)Achieved; } return w; }
 
 // The game picks who dials whom by comparing persona-name hashes, so test players need distinct names.
 static const char* NameOf(u64 id){ // other names for a test: runtime/names.txt, one a line, UTF-8
