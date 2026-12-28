@@ -31,7 +31,7 @@ static const char* KEY="journeytogether";
 #ifdef JT_TWO                                     // the two-player build (build.bat two); the versions never mix
 static const char* VER="two-2"; static const int LIMIT=2;
 #else
-static const char* VER="5"; static const int LIMIT=4;
+static const char* VER="6"; static const int LIMIT=4;
 #endif
 
 static u64 g_self, g_party, g_peer;               // g_peer: the one member the game itself is linked to

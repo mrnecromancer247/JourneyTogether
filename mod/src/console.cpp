@@ -5,7 +5,7 @@
 #include <string.h>
 #include <string>
 typedef void lua_State;
-extern bool g_oldPose;
+extern bool g_oldRelay,g_anew; extern bool g_oldPose;
 static BYTE* B; static char g_cmd[MAX_PATH];
 static int  Load(lua_State* L,const char* s,size_t n){ return ((int(*)(void*,const char*,size_t,const char*,const char*))(B+0x31e210))(L,s,n,"=jt",0); }
 static int  PCall(lua_State* L,int a,int r){ return ((int(*)(void*,int,int,int,__int64,void*))(B+0x31c3d0))(L,a,r,0,0,0); }
@@ -59,7 +59,7 @@ static void hTick(lua_State* L,void* a,void* b,void* c,void* d){
     if(boot!=L){ boot=L; Log("[mod] game object %p",b); Log("[lua] console %s",Run(L,kBoot,0)?"ready":"failed"); on=false; }
     if(on!=party::Active()){ on=!on; std::string r; Run(L,on?"__jton=true":"__jton=false",0); Log("[party] %s",Run(L,kParty,&r)?r.c_str():"radius patch failed"); }
     if(++frame%10==0&&g_cmd[0]){ FILE* f=_fsopen(g_cmd,"rb",_SH_DENYRW); if(f){ std::string s; char buf[4096]; size_t n; while((n=fread(buf,1,sizeof buf,f))) s.append(buf,n); fclose(f); DeleteFileA(g_cmd);
-        if(s=="@invite") party::Invite(); else if(s=="@leave") party::Leave(); else if(s=="@oldpose") g_oldPose=!g_oldPose; else if(s=="@trace") Trace((BYTE*)b); else if(s=="@fires") Fires((BYTE*)b); else if(!s.compare(0,6,"@poke ")) local::Poke(atoi(s.c_str()+6)); 
+        if(s=="@invite") party::Invite(); else if(s=="@leave") party::Leave(); else if(s=="@oldpose") g_oldPose=!g_oldPose; else if(s=="@oldrelay"){ g_oldRelay=!g_oldRelay; Log("[test] old relay %d",g_oldRelay); } else if(s=="@again") g_anew=true; else if(s=="@trace") Trace((BYTE*)b); else if(s=="@fires") Fires((BYTE*)b); else if(!s.compare(0,6,"@poke ")) local::Poke(atoi(s.c_str()+6)); 
         else if(!s.compare(0,5,"@ptr ")){ // @ptr <object ids>: where these level objects are in memory (test scripts read them)
             size_t i=5; while(i<s.size()){ size_t e=s.find(' ',i); if(e==std::string::npos) e=s.size(); std::string id=s.substr(i,e-i); i=e+1; int top=GetTop(L); std::string q="return Names['"+id+"']";
                 if(!Load(L,q.c_str(),q.size())&&!PCall(L,0,1)){ void** u=((void**(*)(void*,int))(B+0x31b510))(L,-1); Log("[ptr] %s %p",id.c_str(),u?*u:0); } SetTop(L,top); } } else
