@@ -228,7 +228,10 @@ void* local::WrapUser(void* r){ static void* w; if(!w){ w=Wrap(r,32); ((Proxy*)w
 void* local::WrapStats(void* r){ static void* w; if(!w){ w=Wrap(r,48); for(int i:{3,4,5,7,8,10,21}) ((Proxy*)w)->vt[i]=(void*)Yes; } return w; }
 
 // The game picks who dials whom by comparing persona-name hashes, so test players need distinct names.
-static const char* NameOf(u64 id){ static const char* n[NP]={"Traveller 1","Traveller 2","Traveller 3","\xd0\xa1\xd1\x82\xd1\x80\xd0\xb0\xd0\xbd\xd0\xbd\xd0\xb8\xd0\xba" " 4"}; for(int i=0;i<NP;i++) if(IdOf(i)==id) return n[i]; return 0; }
+static const char* NameOf(u64 id){ // other names for a test: runtime/names.txt, one a line, UTF-8
+    static char own[16][256]; static bool read; if(!read){ read=true; char f[MAX_PATH]=""; GetEnvironmentVariableA("JT_DIR",f,sizeof f); strcat_s(f,"\\names.txt"); if(FILE* h=_fsopen(f,"rb",_SH_DENYNO)){ for(auto& o:own) if(fgets(o,sizeof o,h)) o[strcspn(o,"\r\n")]=0; fclose(h); } }
+    for(int i=0;i<16;i++) if(IdOf(0)+i==id&&own[i][0]) return own[i]; // more than four: for the end screen
+    static const char* n[NP]={"Traveller 1","Traveller 2","Traveller 3","\xd0\xa1\xd1\x82\xd1\x80\xd0\xb0\xd0\xbd\xd0\xbd\xd0\xb8\xd0\xba" " 4"}; for(int i=0;i<NP;i++) if(IdOf(i)==id) return n[i]; return 0; }
 static const char* SelfName(void*){ return NameOf(local::SelfId()); }
 static const char* FriendName(Proxy* p,u64 id){ if(const char* n=NameOf(id)) return n; return ((const char*(*)(void*,u64))(*(void***)p->real)[7])(p->real,id); }
 void* local::WrapFriends(void* r){ static void* w; if(!w){ w=Wrap(r,80); ((Proxy*)w)->vt[0]=(void*)SelfName; ((Proxy*)w)->vt[7]=(void*)FriendName; } return w; }

@@ -96,7 +96,7 @@ static void* hContextInit(void* p){
         c[9]=OwnStore(c[9]); g_names=c[2];
         party::Init({c[4],c[8],c[1],regCb,unregCb,regRes,unregRes,g_inst?local::Invite:OverlayInvite});
         c[4]=party::Matchmaking(); c[8]=party::Networking();
-        Log("[mod] Steam interfaces replaced"); }
+        multi::NameOf=NameOf; Log("[mod] Steam interfaces replaced"); }
     return c; }
 static void hRegCb(void* c,int id){ if(party::Ready()) party::RegisterCallback(c,id); else { Log("[mod] early callback %d",id); regCb(c,id); } }
 static void hUnregCb(void* c){ if(party::Ready()) party::UnregisterCallback(c); else unregCb(c); }

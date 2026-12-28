@@ -82,8 +82,8 @@ struct Canvas { int w=0,h=0; std::vector<u32> px; void Size(int W,int H){ w=W; h
 static const u32 GOLD=0xE9C98A, PALE=0xF6E9CF, DIM=0x94836A, RED=0xE08A6A;
 static float Sm(float a){ a=a<0?0:a>1?1:a; return a*a*(3-2*a); }
 struct Painter { Canvas& c; float s; HDC dc=CreateCompatibleDC(0); explicit Painter(Canvas& k,float S):c(k),s(S){} ~Painter(){ DeleteDC(dc); }
-    static const int Q=4; // text is drawn four times larger and averaged down: true letter shapes at any size
-    HFONT Font(float size,bool italic){ return CreateFontW(-(int)(size*s*Q+.5f),0,0,0,FW_NORMAL,italic,0,0,DEFAULT_CHARSET,OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,VARIABLE_PITCH|FF_ROMAN,L"Palatino Linotype"); }
+    const wchar_t* face=L"Palatino Linotype"; static const int Q=4; // text is drawn four times larger and averaged down: true letter shapes at any size
+    HFONT Font(float size,bool italic){ return CreateFontW(-(int)(size*s*Q+.5f),0,0,0,FW_NORMAL,italic,0,0,DEFAULT_CHARSET,OUT_TT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,VARIABLE_PITCH|FF_ROMAN,face); }
     int Width(const Str& t,float size){ HFONT f=Font(size,false); auto o=SelectObject(dc,f); SIZE z={}; GetTextExtentPoint32W(dc,t.c_str(),(int)t.size(),&z); SelectObject(dc,o); DeleteObject(f); return z.cx/Q; }
     void Text(const Str& t,float x,float y,float w,float size,u32 rgb,float a,UINT align=DT_LEFT,bool italic=false,float space=0){
         int W=(int)(w*s),H=(int)(size*1.5f*s),X=(int)(x*s),Y=(int)(y*s); if(t.empty()||W<=0||H<=0) return;
@@ -142,10 +142,33 @@ static void Frame(IDXGISwapChain* sc){
         rt->Release(); }
     bb->Release(); }
 
+// Names on the end screen that the game's font has no letters for: white, fading as the game says, each its own little picture.
+struct Line { Str text; float x,y,size,room,alpha,aspect; ULONGLONG when; }; static Line g_line[16]; // guarded by Lock
+void menu::Name(int i,const char* t,float x,float y,float size,float room,float alpha,float aspect){ if(!g_on||i<0||i>=16) return; Str w=Wide(t); Lock l; g_line[i]={w,x,y,size,room,alpha,aspect,GetTickCount64()}; }
+static void Quad(ID3D11RenderTargetView* rt,ID3D11ShaderResourceView* v,float x,float y,float w,float h,float W,float H,float fade){
+    float c[8]={x/W*2-1,1-y/H*2,(x+w)/W*2-1,1-(y+h)/H*2,x,y,fade,0}; X->UpdateSubresource(CB,0,0,c,0,0);
+    D3D11_VIEWPORT p={0,0,W,H,0,1}; X->RSSetViewports(1,&p); X->RSSetState(RS); X->OMSetRenderTargets(1,&rt,0); X->OMSetBlendState(BS,0,~0u); X->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    X->VSSetShader(VS,0,0); X->VSSetConstantBuffers(0,1,&CB); X->PSSetShader(PS,0,0); X->PSSetConstantBuffers(0,1,&CB); X->PSSetShaderResources(0,1,&v); X->Draw(4,0);
+    ID3D11CommandList* cl=0; if(SUCCEEDED(X->FinishCommandList(FALSE,&cl))){ ID3D11DeviceContext* im=0; D->GetImmediateContext(&im); im->ExecuteCommandList(cl,TRUE); im->Release(); cl->Release(); } } // TRUE: the game's own drawing state is put back
+static ID3D11ShaderResourceView* Picture(const Canvas& c){
+    ID3D11Texture2D* t=0; ID3D11ShaderResourceView* v=0; D3D11_TEXTURE2D_DESC d={(UINT)c.w,(UINT)c.h,1,1,DXGI_FORMAT_B8G8R8A8_UNORM,{1,0},D3D11_USAGE_IMMUTABLE,D3D11_BIND_SHADER_RESOURCE}; D3D11_SUBRESOURCE_DATA s={c.px.data(),(UINT)c.w*4};
+    if(SUCCEEDED(D->CreateTexture2D(&d,&s,&t))){ D->CreateShaderResourceView(t,0,&v); t->Release(); } return v; }
+static void Names(IDXGISwapChain* sc){
+    Line now[16]; bool any=false; ULONGLONG t=GetTickCount64(); { Lock l; for(int i=0;i<16;i++){ now[i]=g_line[i]; if(t-now[i].when>150) now[i].text.clear(); any|=!now[i].text.empty(); } }
+    static struct { Str text; u32 h,room; int w; ID3D11Device* on; ID3D11ShaderResourceView* v; } pic[16]; if(!any){ for(auto& p:pic) if(p.v){ Drop(p.v); p.text.clear(); } return; }
+    ID3D11Device* d=0; if(FAILED(sc->GetDevice(__uuidof(ID3D11Device),(void**)&d))) return; bool ok=Prepare(d); d->Release(); if(!ok) return;
+    ID3D11Texture2D* bb=0; if(FAILED(sc->GetBuffer(0,__uuidof(ID3D11Texture2D),(void**)&bb))) return; D3D11_TEXTURE2D_DESC bd; bb->GetDesc(&bd); ID3D11RenderTargetView* rt=0;
+    if(SUCCEEDED(D->CreateRenderTargetView(bb,0,&rt))){ float W=(float)bd.Width,H=(float)bd.Height; for(int i=0;i<16;i++) if(!now[i].text.empty()){
+        const Line& n=now[i]; auto& p=pic[i]; float ux=W/2/n.aspect, uy=H/2; /* pixels in one of the game's units */ u32 h=(u32)(n.size*uy+.5f), room=(u32)(n.room*ux); if(!(n.aspect>.1f)||h<4||room<8) continue;
+        if(!p.v||p.on!=D||p.text!=n.text||p.h!=h||p.room!=room){ Drop(p.v); Canvas c; float s=1; { Painter m(c,1); m.face=L"Segoe UI Semilight"; int w=m.Width(n.text,(float)h)+2; if(w>(int)room) s=(float)room/w; w=(int)(w*s)+4; c.Size(w,(int)(h*1.5f)); m.Text(n.text,0,1.05f*h*(1-s),(float)w,h*s,0xffffff,1); /* narrowed: still on its line */ }
+            p.v=Picture(c); p.text=n.text; p.h=h; p.room=room; p.w=c.w; p.on=D; }
+        if(p.v) Quad(rt,p.v,(float)(int)(W/2+n.x*ux),(float)(int)(H/2-n.y*uy-h*1.15f),(float)p.w,(float)(int)(h*1.5f),W,H,n.alpha); } rt->Release(); }
+    bb->Release(); }
+
 static HRESULT (STDMETHODCALLTYPE *rPresent)(IDXGISwapChain*,UINT,UINT); static HRESULT (STDMETHODCALLTYPE *rSwap)(IDXGIFactory*,IUnknown*,DXGI_SWAP_CHAIN_DESC*,IDXGISwapChain**);
 static HRESULT (WINAPI *rFactory)(REFIID,void**); static decltype(&D3D11CreateDeviceAndSwapChain) rDevSwap;
 static void Slot(void* o,int i,void* hook,void** real){ void** v=*(void***)o; if(v[i]==hook) return; DWORD p; if(!VirtualProtect(v+i,8,PAGE_READWRITE,&p)) return; *real=v[i]; v[i]=hook; VirtualProtect(v+i,8,p,&p); }
-static HRESULT STDMETHODCALLTYPE hPresent(IDXGISwapChain* s,UINT i,UINT f){ if(!(f&DXGI_PRESENT_TEST)) Frame(s); return rPresent(s,i,f); }
+static HRESULT STDMETHODCALLTYPE hPresent(IDXGISwapChain* s,UINT i,UINT f){ if(!(f&DXGI_PRESENT_TEST)){ Names(s); Frame(s); } return rPresent(s,i,f); }
 static void Watch(IDXGISwapChain* s){ if(!s) return; Slot(s,8,(void*)hPresent,(void**)&rPresent); Log("[menu] watching frames"); }
 static HRESULT STDMETHODCALLTYPE hSwap(IDXGIFactory* f,IUnknown* d,DXGI_SWAP_CHAIN_DESC* c,IDXGISwapChain** o){ HRESULT r=rSwap(f,d,c,o); if(SUCCEEDED(r)&&o) Watch(*o); return r; }
 static HRESULT WINAPI hFactory(REFIID i,void** o){ HRESULT r=rFactory(i,o); if(SUCCEEDED(r)&&o&&*o) Slot(*o,10,(void*)hSwap,(void**)&rSwap); return r; }

@@ -5,6 +5,7 @@
 #include "local_steam.h"
 #include "party.h"
 #include "multi.h"
+#include "menu.h"
 #include <stdio.h>
 #include <malloc.h>
 #include <string.h>
@@ -550,6 +551,7 @@ static void Apart(u8* game){
 // attack two targets, marks fixed to the host and to the partner: for the others the first mark is lent to them for the test, whom the
 // guardian has chosen is told to everybody, and the attack then follows a mark of our own that stays on that traveller.
 struct Aim { u64 who; ULONGLONG when; bool told[N]; __declspec(align(16)) u8 mark[0x80]; }; static std::map<u32,Aim> g_aim; static std::vector<u8*> g_guards; static u8* g_attack;
+static void Met(u8* game);
 static bool AnyExtra(){ if(g_loaded) for(auto& s:g_s) if(s.shown) return true; return false; }
 // Starting a rail or an attack marks its shared variable as changed in every copy. In a pair the one who follows tells only the one who
 // decides, who does not listen; with more players the followers would disturb each other. So only the deciding copy may send these.
@@ -877,6 +879,24 @@ static const char* const names[]={"Graveyard","Barrens","Desert","Canyon","Cave"
 // out is an element (ChangeLevel, 0x15c350): name +0x48, save +0x68, seconds until saving +0x6c and leaving +0x70, seconds passed +0x78.
 // The others get one of ours that does the same with their own traveller, so their progress is saved as well.
 __declspec(align(16)) static u8 g_exit[0x80]; static u8* g_ownExit; static int g_exitTo=-1; static u64 g_lead; static bool g_follow, g_playing; static ULONGLONG g_followed;
+// "Companions Met Along The Way", after the credits: the game lists only those it paired itself. Its list (saved with the journey, emptied by "Begin") starts at
+// net+0x11f60: count +0x600, for each name +0x40, seconds together +0x74, sign +0x78 (0x3c bytes each), and +0x400 name again with the Steam id at +0x18 (0x20 each).
+// Names are cut to 23 bytes, and the game knows a companion by that cut name, so ours are cut the same way. Time stays 0: achievement 9 goes by the longest one.
+const char* (*multi::NameOf)(uint64_t);
+static void Met(u8* game){
+    u8* t=P(game,0x180)+0x11f60; u32& n=*(u32*)(t+0x600); if(!g_playing||n>16||!multi::NameOf) return;
+    for(auto& s:g_s) if(s.shown){
+        bool known=false; for(u32 i=0;i<n;i++) known|=*(u64*)(t+0x418+i*0x20)==s.who; if(known) continue; const char* name=multi::NameOf(s.who); if(!name||!*name) continue;
+        u8 id[0x20]={}; memcpy(id,name,(std::min)(strlen(name),(size_t)23)); *(u64*)(id+0x18)=s.who; u32 i=n;
+        if(n<16) n++; else { i=16; for(u32 k=0;k<16;k++) if(k!=*(u32*)(t+0x604)&&(i==16||*(float*)(t+0x74+k*0x3c)<*(float*)(t+0x74+i*0x3c))) i=k; }
+        u8* e=t+0x40+i*0x3c; memset(e,0,0x3c); memcpy(e,id,24); *(u32*)(e+0x38)=*(u32*)(s.d+0x74); memcpy(t+0x400+i*0x20,id,0x20); Log("[multi] companion %u: %s",i,name); } }
+// A name on that screen: whole from Steam, narrower if it would run into the next column. The game's letters are one byte each, so other alphabets are drawn by the mod.
+static void NameText(u8* font,const char* text,float x,float y,float size,u32 colour){
+    u8* t=P(g_game,0x180)+0x11f60; int i=(int)((text-(char*)(t+0x40))/0x3c); u32 n=*(u32*)(t+0x600); const char* full=i>=0&&i<16&&multi::NameOf?multi::NameOf(*(u64*)(t+0x418+i*0x20)):0;
+    if(full&&*full&&strcmp(full,"[unknown]")) text=full; float wide=*(float*)(font+0x13640), room=x<-.5f&&n>4?.84f:wide-x-.05f; bool plain=true; for(const char* p=text;*p;p++) plain&=*p>=32&&*p<127;
+    if(!plain){ menu::Name(i,text,x,y,size,room,(colour>>24)/255.f,wide); return; }
+    char b[256]; int k=0; for(const char* p=text;*p&&k<253;p++){ if(*p=='<'||*p=='\\') b[k++]='\\'; b[k++]=*p; } b[k]=0; // '<' would start a picture's name
+    float w=0; const char* q=b; while(u8* g=Fn<u8*>(0x26f760,font,&q)) w+=*(float*)(g+0x20)*size; if(w>room) size*=room/w; Fn<void>(0x26eaa0,font,(const char*)b,x,y,size,colour); }
 static void ForgetFades();
 static void ForgetExit(){ ForgetFades(); g_ownExit=0; g_exitTo=-1; g_follow=false; }
 // The last walk into the light is everybody's own: there nobody is taken along. The game parts the pair in the credits, so who arrives later would lose
@@ -927,7 +947,7 @@ static void MenuUpdate(u8* menu,u8* game){
     static ULONGLONG calm,asked; static int to=-1; ULONGLONG now=GetTickCount64(); int level=*(int*)(P(game,0x1e0)+0x14);
     // "Continue" says the journey has begun while the menu's own level is still there, so a level counts only after two quiet seconds.
     static int was=-1; static u8 begun; if(!g_loaded||level!=was||begun!=menu[0x21]||game[0x1c0330]) calm=now; was=level; begun=menu[0x21]; // 0x1c0330: name of the level waiting to be loaded
-    party::SetLevel(menu[0x21]&&now-calm>2000?level:-1); g_playing=menu[0x21]!=0; if(g_loaded) Follow(game); KeepFound(game);
+    party::SetLevel(menu[0x21]&&now-calm>2000?level:-1); g_playing=menu[0x21]!=0; if(g_loaded) Follow(game); KeepFound(game); if(g_loaded) Met(game);
     if(g_loaded) Beside(game,now,now-calm); int want=party::PullTo(); if(want>=0&&now-calm>2000&&!(to==want&&now-asked<30000)){ // not while a level is loading, and once per target
         { to=want; asked=now; bool title=!menu[0x21]; char n[32]; sprintf_s(n,"Level_%s",names[want]); Log("[multi] going to %s%s",n,title?" from the title menu":""); party::Say("Joining session");
             if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
@@ -938,7 +958,7 @@ static char* AwardText(const char* form,const char* what,const char* state){
     char* t=Fn<char*>(0x2e3090,form,what,state); if(t&&strlen(t)>127){ int n=127; while(n&&((u8)t[n]&0xC0)==0x80) n--; t[n]=0; Log("[multi] long achievement text cut"); } return t; }
 bool multi::Install(){
     B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()||!PatchGrid()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
-    return Redirect(0x2ba28a,0x2e3090,(void*)AwardText)&&Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
+    return Redirect(0x2ba28a,0x2e3090,(void*)AwardText)&&Redirect(0x161f9f,0x26eaa0,(void*)NameText)&&Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
       Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x13fba4,0x13fbb0,(void*)CryOut)&&Redirect(0x19f8d1,0x1a0090,(void*)Fish)&&Redirect(0x1a8203,0x10ba80,(void*)FishSay)&&Redirect(0x1a84a8,0x10ba80,(void*)FishSay)&&Redirect(0x1a87c8,0x10ba80,(void*)FishSay)&&Redirect(0x1a8a09,0x10ba80,(void*)FishSay)&&Redirect(0x1a8d74,0x10ba80,(void*)FishSay)&&Redirect(0x1a8f34,0x10ba80,(void*)FishSay)&&Redirect(0x1a90d2,0x10ba80,(void*)FishSay)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
       Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
