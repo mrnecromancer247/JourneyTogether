@@ -25,6 +25,7 @@ Not checked:
 - Change of the leader: `sh mod/tests/fishfew.sh 4 1-2_2-3_3-4_4-1 "1 2 3" 56 4:1:@leave 16:4:@invite 32:0:stale 34:1:kill 45:2:kill` for carpets, `sh mod/tests/leadercave.sh` for guardians.
 - The whole Cave: `sh mod/tests/cavestart.sh`, then `attack1.sh` and `cavehop.sh`. Big carpets: `sh mod/tests/ridestart.sh`, after the vision `python mod/tests/ride.py 34`.
 - Songs, lifting, scarf: `fishtest.sh`, `fishsong.sh`, `fishlift.py`, `fishcharge.py`. Achievements: `python mod/tests/ach.py` shows what was given and what waits for the end.
+- Release: raise `launcher/VERSION`, `sh launcher/package.sh`, commit and push, then `sh launcher/release.sh <notes file>`. The archive is always named `JourneyTogether.zip` (the launchers look for it), the version is in its label.
 - Launcher: `sh launcher/build.sh test`, `sh launcher/package.sh`, then `python launcher/check.py <empty folder>`.
 
 ## Rules
