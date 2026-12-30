@@ -191,8 +191,15 @@ static void ForgetPose(u8* me){
 // (0xa64a6: sits down again when nothing plays), is kept at 0 until the first movement of the new level, also in the state as received (got is its +0x78), which the game copies
 // over the partner every frame. The first state sent from a new level still has the mark (ForgetPose).
 static u32 g_stale; static ULONGLONG g_newLevel;
+// After a vision the received "stand up" (0x96) is not played and the friend stays seated on the other screen until their next movement, 20 s and more.
+// Who says they are not sitting (received +0x56 is 0, movement "stand up" or "none") but still sits here for 0.3 s is stood up.
+static void StandUp(u8* d,u32 got,bool sits){
+    static std::map<u8*,ULONGLONG> since; u8* moves=d+0xa390; const char* pose=0; if(!g_oldPose&&!sits&&(got>>16==0x96||got>>16==0x29a)) pose=Fn<const char*>(0xaedd0,moves);
+    if(!pose||strcmp(pose,"Med")){ since.erase(d); return; } ULONGLONG now=GetTickCount64(); auto& t=since[d]; if(!t){ t=now; return; } if(now<t+300) return;
+    t=now+1500; Fn<void>(0xae650,moves); Fn<void>(0xaea60,moves,(const char*)"StopMed"); Log("[multi] a friend stood up long ago: stands up here too"); }
 static void Recount(u8* d,u32& got,ULONGLONG& since,u32& stale){
     if(stale&&!g_oldPose){ if(GetTickCount64()-g_newLevel>30000) stale=0; else { if(got==stale) got=(got&0xffff)|0x29a<<16; if(got>>16!=0x29a&&got>>16) stale=0; else d[0x56]=((u8*)&got)[0x56-0x78]=0; } }
+    StandUp(d,got,((u8*)&got)[0x56-0x78]!=0);
     u16& seen=*(u16*)(d+0x10ac2); u16 c=(u16)got; if(g_oldPose||seen==0xffff||c>=seen){ since=0; return; } ULONGLONG now=GetTickCount64();
     if(!since) since=now; else if(now-since>200){ seen=c?c-1:0; since=0; } } // not at once: a late packet may bring an older count for a moment
 static void SeatFrame(u8* game);

@@ -31,4 +31,5 @@ for net in sys.argv[1:] or ['0 0 0','60 0 0','60 40 2','100 100 5']:
     [p.wait() for p in ps]; e=sorted(x for v in err.values() for x in v); link=[G[n].rd(G[n].barn+0xa2,1)[0] for n in G]
     g=sorted(err[k][len(err[k])//2] for k in W)
     print('net %-10s | sees %d of 12 | linked %s | behind: median %.2f m, 95%% %.2f, worst %.2f | biggest jump %.2f m | glows seen %d of %d'%(net,len(W),link,e[len(e)//2],e[int(len(e)*.95)],e[-1],max(jump.values()),sum(v>.3 for v in glow.values()),3*sum(v>.3 for v in mine.values())),flush=True)
+    if min(glow.values())<=.3: print('   unseen songs (screen, singer): brightest',{k:round(v,2) for k,v in glow.items() if v<=.3},'| singers themselves',{k:round(v,2) for k,v in mine.items()},flush=True)
 open(R+'net.txt','w').write('0 0 0')
