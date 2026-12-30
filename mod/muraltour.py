@@ -14,7 +14,7 @@ for h,v in O.items():
 if 'noload' not in sys.argv:
     N={'Barrens':1,'Desert':2,'Canyon':3,'Cave':4,'Ruins':5,'Mountain':6}[L]; log=lambda n:open(R+'journey%d.log'%n,encoding='utf8',errors='replace').read().count('level %d epoch'%N); was=[log(n) for n in (1,2,3,4)]
     for n in (1,2,3,4):
-        open(R+'cmd%d.tmp'%n,'w').write("game:QueueLevel('Level_%s',true,true)"%L); os.replace(R+'cmd%d.tmp'%n,R+'cmd%d.lua'%n)
+        open(R+'cmd%d.tmp'%n,'w').write("game:QueueLevel([[Level_%s]],true,true)"%L); os.replace(R+'cmd%d.tmp'%n,R+'cmd%d.lua'%n)
     t0=time.time()
     while time.time()-t0<25 and any(log(n)==w for n,w in zip((1,2,3,4),was)): time.sleep(.3)
     if time.time()-t0>=25: sys.exit('LEVEL DID NOT CHANGE')

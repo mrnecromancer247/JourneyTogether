@@ -10,7 +10,7 @@ ORDER='Graveyard Barrens Desert Canyon Cave Ruins Mountain Summit'.split()
 for lv in sys.argv[1:]:
     mark={n:len(T(n)) for n in C}
     for n in C:
-        open(R+'cmd%d.tmp'%n,'w').write("game:QueueLevel('Level_%s',true,true)"%lv); os.replace(R+'cmd%d.tmp'%n,R+'cmd%d.lua'%n) # not through sh: the quotes get lost on the way
+        open(R+'cmd%d.tmp'%n,'w').write("game:QueueLevel([[Level_%s]],true,true)"%lv); os.replace(R+'cmd%d.tmp'%n,R+'cmd%d.lua'%n) # not through sh: the quotes get lost on the way
     t0=time.time()
     while time.time()-t0<30 and not all('extra players loaded' in T(n)[mark[n]:] for n in C): time.sleep(.1)
     t0=time.time(); S=[]

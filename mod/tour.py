@@ -3,7 +3,7 @@ import sys,time,subprocess,collections,re,shutil; sys.path[:0]=['.']
 from sym import *
 CS={n:C(n) for n in (1,2,3,4)}; sh=lambda *a:subprocess.run(a,capture_output=True,text=True).stdout
 for l in sys.argv[1:]:
-    for p in [subprocess.Popen(['sh','lua.sh',str(n),"game:QueueLevel('Level_%s',true,true)"%l]) for n in CS]: p.wait()
+    for p in [subprocess.Popen(['sh','lua.sh',str(n),"game:QueueLevel([[Level_%s]],true,true)"%l]) for n in CS]: p.wait()
     t=time.time(); time.sleep(6)
     while time.time()-t<14 and not all(c.rd(c.barn+0xa2,1)[0] for c in CS.values()): time.sleep(.3)
     time.sleep(1.5)

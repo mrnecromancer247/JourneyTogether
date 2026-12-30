@@ -26,7 +26,7 @@ static const int BARN=0x28dd0, LOCAL=0xB0, REMOTE=0x146F0, N=3;
 bool g_oldGlow=false; // console "@oldglow": the orange band in the glow of coloured robes is left as the game painted it, for comparing
 bool g_oldPose=false; // console "@oldpose": the game's own way, for comparing
 bool g_oldRelay=false,g_anew=false; // console "@oldrelay": pass on shared variables and share out the creatures as before the fix; "@again": all extra travellers appear anew
-struct Slot { u8 *sh, *d; u64 who; u16 seq; bool have, shown, sang; int singing; ULONGLONG last, recount; }; static Slot g_s[N];
+struct Slot { u8 *sh, *d; u64 who; u16 seq; bool have, shown, sang; int singing; ULONGLONG last, recount; u32 stale; }; static Slot g_s[N];
 template<class R,class... A> static R Fn(u32 rva,A... a){ return ((R(*)(A...))(B+rva))(a...); }
 static u8* P(u8* o,int at){ return *(u8**)(o+at); }
 
@@ -182,10 +182,17 @@ static void FarewellUpdate(u8* m,u8* game){ if(m[0x14]&&party::Active()){ Log("[
 // wait": they slid along with still legs for up to ten seconds after a level start or a vision. So before anything was done, and a second
 // after a movement is over, the number becomes 0x29a, the game's own "none".
 static void ForgetPose(u8* me){
-    static u32 was; static ULONGLONG when; u32& v=*(u32*)(me+0x78); ULONGLONG now=GetTickCount64(); if(v!=was){ was=v; when=now; } if(g_oldPose||v>>16==0x29a) return;
+    static u32 was; static ULONGLONG when; u32& v=*(u32*)(me+0x78); ULONGLONG now=GetTickCount64(); if(v!=was){ was=v; when=now; } if(g_oldPose) return;
+    if(me[0x56]&&(v>>16==0x29a||!(v&0xffff))){ bool plays=false; for(int i=0;i<16;i++) plays|=me[0xa390+0x64a8+0x28*i+0x25]!=0; if(!plays) me[0x56]=0; } if(v>>16==0x29a) return;
     if(v&0xffff){ for(int i=0;i<16;i++) if(me[0xa390+0x64a8+0x28*i+0x25]) return; if(now-when<=1000) return; } was=v=(v&0xffff)|0x29a<<16; }
 // The count starts anew with every level, but others may still remember the old one and would leave out the first movements there.
-static void Recount(u8* d,u32 got,ULONGLONG& since){
+// What was received last on the old level is still there on the new one, and there it looks new: who sat before the change sat down again and slid along like that,
+// for "none" does not end a sitting. So for half a minute a movement that is the very one from before the change counts as "none". And +0x56, "was sitting"
+// (0xa64a6: sits down again when nothing plays), is kept at 0 until the first movement of the new level, also in the state as received (got is its +0x78), which the game copies
+// over the partner every frame. The first state sent from a new level still has the mark (ForgetPose).
+static u32 g_stale; static ULONGLONG g_newLevel;
+static void Recount(u8* d,u32& got,ULONGLONG& since,u32& stale){
+    if(stale&&!g_oldPose){ if(GetTickCount64()-g_newLevel>30000) stale=0; else { if(got==stale) got=(got&0xffff)|0x29a<<16; if(got>>16!=0x29a&&got>>16) stale=0; else d[0x56]=((u8*)&got)[0x56-0x78]=0; } }
     u16& seen=*(u16*)(d+0x10ac2); u16 c=(u16)got; if(g_oldPose||seen==0xffff||c>=seen){ since=0; return; } ULONGLONG now=GetTickCount64();
     if(!since) since=now; else if(now-since>200){ seen=c?c-1:0; since=0; } } // not at once: a late packet may bring an older count for a moment
 static void SeatFrame(u8* game);
@@ -231,11 +238,11 @@ static void Init(void* d,void* res){
 static void Load(void* d,void* a,void* b,void* c,void* e,void* f,const char* mesh,void* g,void* h,u8 remote){
     Fn<void>(0xa32c0,d,a,b,c,e,f,mesh,g,h,remote);
     for(auto& s:g_s) if(s.d){ Fn<void>(0xa32c0,(void*)s.d,a,b,c,e,f,mesh,g,h,remote); s.shown=s.have=false; }
-    g_loaded=true; Log("[multi] extra players loaded"); }
+    g_loaded=true; g_newLevel=GetTickCount64(); Log("[multi] extra players loaded"); }
 static void ForgetGuards();
 static void ForgetSeats(); static void ForgetExit();
 static void DustEnd();
-static void Unload(void* d,void* m){ DustEnd(); Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ClothForget(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
+static void Unload(void* d,void* m){ DustEnd(); g_stale=g_game?*(u32*)(P(g_game,0x1e0)+0x28d98):0; for(auto& s:g_s) s.stale=s.sh?*(u32*)(s.sh+0x28d98):0; Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ClothForget(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
 // What the level start-up object (0x173590) does for the built-in remote: outfit, skeleton, scale, "ready" flag.
 static void Dress(u8* d,u8* like,u8* game){
     *(u32*)(d+0x1430)=*(u32*)(like+0x1430); u8* o=P(like,0x2238); if(!o||!like[0x1479]||(P(d,0x2238)==o&&d[0x1479])) return;
@@ -279,7 +286,7 @@ static u8 SandHit(void* m,void* stream,u8* d,float* push){
     u8 r=Fn<u8>(0x12a2b0,m,stream,d,push); if(g_loaded&&g_game&&d==P(g_game,0x1e0)+LOCAL) for(auto& s:g_s) if(s.shown){ __declspec(align(16)) float p[4]={}; if(Fn<u8>(0x12a2b0,m,stream,s.d,p)) g_sand[&s-g_s]=true; } return r; }
 static void Update(u8* barn,u8* game){
     FreeBanks(); if(g_loaded) SignOff();
-    if(g_watch>0) g_watch--; POINT("before barn update"); MoveShells(P(game,0xf0)); static ULONGLONG recount; if(g_loaded&&barn[0xa2]) Recount(barn+REMOTE,*(u32*)(barn+0x28d98),recount); Fn<void>(0x118030,barn,game); POINT("after barn update"); if(!g_loaded) return; u8* time=P(game,0x68); u8* q=P(game,0x178); u8* me=barn+LOCAL; Vision(barn,game);
+    if(g_watch>0) g_watch--; POINT("before barn update"); MoveShells(P(game,0xf0)); static ULONGLONG recount; if(g_loaded&&(barn[0xa2]||barn[0xa4]||g_stale)) Recount(barn+REMOTE,*(u32*)(barn+0x28d98),recount,g_stale); Fn<void>(0x118030,barn,game); POINT("after barn update"); if(!g_loaded) return; u8* time=P(game,0x68); u8* q=P(game,0x178); u8* me=barn+LOCAL; Vision(barn,game);
     if(g_anew){ g_anew=false; for(auto& s:g_s) s.shown=false; }
     for(auto& s:g_s){ int i=(int)(&s-g_s); u8 *sh=s.sh,*d=s.d; Dress(d,barn+REMOTE,game);
         bool on=s.who&&s.have&&GetTickCount64()-s.last<5000&&*(int*)(sh+0x64)==*(int*)(barn+0x14)&&d[0x1479]&&!Hidden(barn,game,s);
@@ -288,7 +295,7 @@ static void Update(u8* barn,u8* game){
             Fn<void>(0x87880,(void*)(d+0x9b38)); continue; } // the robe and scarf are separate cloth: without this they stay hanging in the air
         s.shown=true; float& age=*(float*)(sh+0x28dc4); age+=*(float*)(time+0xc); Fn<void>(0x118730,sh,game);
         __declspec(align(16)) float dir[4]; float k=Fn<float>(0x117fd0,age); for(int j=0;j<4;j++) dir[j]=((float*)(sh+0x80))[j]*k;
-        Recount(d,*(u32*)(sh+0x28d98),s.recount); Fn<void>(0xa54a0,(void*)d,(void*)game,(void*)dir,(void*)(sh+0x90),(void*)me,(u8)(!q[0x4e]&&!q[0x4d])); SandRuns(d,g_sand[i],*(float*)(time+0xc),P(game,0x150)); g_sand[i]=false; POINT("after extra update"); } }
+        Recount(d,*(u32*)(sh+0x28d98),s.recount,s.stale); Fn<void>(0xa54a0,(void*)d,(void*)game,(void*)dir,(void*)(sh+0x90),(void*)me,(u8)(!q[0x4e]&&!q[0x4d])); SandRuns(d,g_sand[i],*(float*)(time+0xc),P(game,0x150)); g_sand[i]=false; POINT("after extra update"); } }
 static void UpdateData(u8* barn,u8* game){ POINT("before data"); Fn<void>(0x118690,barn,game); POINT("after own data"); if(!g_loaded) return;
     for(auto& s:g_s) if(s.shown){ u8* real=P(game,0x1a8); memcpy(g_push,real,0x10); *(u32*)(g_push+0xf10)=0; *(u8**)(game+0x1a8)=g_push; Fn<void>(0xa6350,(void*)s.d,(void*)game,(void*)(s.sh+0x90),(u8)1); *(u8**)(game+0x1a8)=real; MergePush(real); POINT("after extra data"); } }
 static void WearBody(u8* game,u8* d,int colour); static int ColourOf(u64 who); static bool g_colours;
@@ -624,7 +631,8 @@ static void GuardVar(u8* v){ if(std::find(g_guardVars.begin(),g_guardVars.end(),
 // The same for every other creature (the small cloth ones that keep the travellers company, the carpets one rides): each pair used to have its own
 // leader and so its own creatures, 10-40 m apart. Their variables: the place (0x66d2b8) and the state of a slow drift (0x66f4e8). The place at +0x90
 // of element 0x66e9b8 is no creature's: there both sides of a pair write their own.
-static bool CreatureVar(u8* v){ if(*(u8**)v==B+0x66d2b8) return *(u8**)(v-0x90)!=B+0x66e9b8; return *(u8**)v==B+0x66f4e8; }
+// A variable may lie at the very start of its memory with nothing before it (crash 2026-12-30): then it is no part of that element.
+static bool CreatureVar(u8* v){ if(*(u8**)v==B+0x66d2b8){ u8* e=0; if(((u64)v&0xfff)>=0x90) e=*(u8**)(v-0x90); else if(!ReadProcessMemory(GetCurrentProcess(),v-0x90,&e,8,0)) e=0; return e!=B+0x66e9b8; } return *(u8**)v==B+0x66f4e8; }
 static bool GuestVar(u8* v){ return std::find(g_guestVars.begin(),g_guestVars.end(),v)!=g_guestVars.end(); }
 static bool IsGuardVar(u8* v){ if(!g_oldRelay&&CreatureVar(v)&&!GuestVar(v)) return AnyExtra(); return std::find(g_guardVars.begin(),g_guardVars.end(),v)!=g_guardVars.end()&&AnyExtra(); }
 static bool NotMine(u8* v){ return IsGuardVar(v)&&!PartyHost(P(g_game,0x1e0)); }

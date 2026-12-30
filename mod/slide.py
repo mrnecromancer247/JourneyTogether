@@ -1,6 +1,6 @@
 """slide.py <level> <seconds> [step]: all four enter a level at once; their places (x z, height) as time goes on, relative to the first one"""
 import sys; A=sys.argv; exec(open('startgap.py').read().split("ORDER=")[0]); lv=A[1]; mark={n:len(T(n)) for n in C}
-for n in C: open(R+'cmd%d.tmp'%n,'w').write("game:QueueLevel('Level_%s',true,true)"%lv); os.replace(R+'cmd%d.tmp'%n,R+'cmd%d.lua'%n)
+for n in C: open(R+'cmd%d.tmp'%n,'w').write("game:QueueLevel([[Level_%s]],true,true)"%lv); os.replace(R+'cmd%d.tmp'%n,R+'cmd%d.lua'%n)
 t0=time.time()
 while not all('beginning in' in T(n)[mark[n]:] or 'start place' in T(n)[mark[n]:] for n in C) and time.time()-t0<15: time.sleep(.03)
 t0=time.time(); st=float(A[3]) if len(A)>3 else .5

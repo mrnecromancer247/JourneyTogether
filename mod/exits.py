@@ -20,7 +20,7 @@ def wait(f,t):
         if f(levels()): return '%.0f s'%(time.time()-b)
         time.sleep(.4)
     return None
-if levels()!=[lv]*4: lua((1,2,3,4),"game:QueueLevel('Level_%s',true,true)"%lv); print('on',lv,'after',wait(lambda l:l==[lv]*4,25)); time.sleep(6)
+if levels()!=[lv]*4: lua((1,2,3,4),"game:QueueLevel([[Level_%s]],true,true)"%lv); print('on',lv,'after',wait(lambda l:l==[lv]*4,25)); time.sleep(6)
 if not fire:
     i=s.index(full+'"'); u=re.search(r'hulls = Names\["(\w+)"',s[i:i+1500])[1]; import hullbox; sys.argv[1]=lv
     m=re.search(r'ObjectName = "'+u+r'"[^{]*\{([^}]*)',hullbox.c); B=[x for k in [u]+(re.findall(r'"(\w{32})"',m[1]) if m else []) for x in hullbox.box(k)]

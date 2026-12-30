@@ -1,6 +1,8 @@
 #include "local_steam.h"
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <share.h>
 #include <vector>
 #include <deque>
 #include <algorithm>
@@ -29,13 +31,20 @@ const int NP = 4, NL = 8, NM = 16, NKV = 16, NCHAT = 32, NPKT = 1024, NEV = 64, 
 struct KV { char k[64], v[256]; };
 struct Chat { u64 user; int len; u8 type; u8 data[PKT]; };
 struct Lobby { u64 id, owner; int limit, type, joinable, n; u64 m[NM]; int nkv; KV kv[NKV]; u32 chatSeq; Chat chat[NCHAT]; };
-struct Packet { u64 from; int len, chan; u8 data[PKT]; };
+struct Packet { u64 from; double due; int len, chan; u8 data[PKT]; };
 struct Ev { int id, size; u8 data[48]; };
 struct Peer { u32 pid; u64 id; ULONGLONG beat; u32 pw, pr; Packet pkt[NPKT]; u32 ew, er; Ev ev[NEV]; };
 struct Shared { u32 nextLobby; Peer peer[NP]; Lobby lobby[NL]; };
 
 static Shared* S; static HANDLE g_mx; static int g_self = -1;
 struct Lock { Lock(){ WaitForSingleObject(g_mx, INFINITE);} ~Lock(){ ReleaseMutex(g_mx);} };
+// A bad network for tests: runtime/net.txt holds "delay jitter loss" (one way, ms, ms, percent), read again every second, so it can be changed while the copies run.
+static double Now(){ static LARGE_INTEGER f; if(!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart*1000./f.QuadPart; } // the same for all copies
+static float g_delay,g_jitter,g_loss; static double g_last[4]; static u32 g_sent,g_lost;
+static void ReadNet(){ static double at=-1e9; double t=Now(); if(t-at<1000) return; at=t; char f[MAX_PATH]=""; GetEnvironmentVariableA("JT_DIR",f,sizeof f); strcat_s(f,"\\net.txt"); float v[3]={};
+    if(FILE* h=_fsopen(f,"r",_SH_DENYNO)){ if(fscanf_s(h,"%f %f %f",v,v+1,v+2)<1) v[0]=v[1]=v[2]=0; fclose(h); }
+    if(v[0]!=g_delay||v[1]!=g_jitter||v[2]!=g_loss){ g_delay=v[0]; g_jitter=v[1]; g_loss=v[2]; Log("[local] network: %.0f ms one way, up to %.0f more, %.1f%% lost (before: sent %u, lost %u)",g_delay,g_jitter,g_loss,g_sent,g_lost); g_sent=g_lost=0; } }
+static float Chance(){ static u32 x=GetCurrentProcessId()*2654435761u|1; x^=x<<13; x^=x>>17; x^=x<<5; return (x>>8)/16777216.f; }
 static u64 IdOf(int i){ return 0x0110000100000000ull | (0x7E570001u + i); }
 u64 local::SelfId(){ return IdOf(g_self); }
 static int IndexOf(u64 id){ for(int i=0;i<NP;i++) if(IdOf(i)==id && S->peer[i].pid) return i; return -1; }
@@ -68,7 +77,7 @@ static DWORD WINAPI Beat(void*){ for(;;){ { Lock k; S->peer[g_self].beat=GetTick
 bool local::Init(int inst){
     if(inst<1||inst>NP) return false;
     g_mx=CreateMutexA(0,FALSE,"Local\\JourneyTogether.mx");
-    HANDLE m=CreateFileMappingA(INVALID_HANDLE_VALUE,0,PAGE_READWRITE,0,sizeof(Shared),"Local\\JourneyTogether.v2");
+    HANDLE m=CreateFileMappingA(INVALID_HANDLE_VALUE,0,PAGE_READWRITE,0,sizeof(Shared),"Local\\JourneyTogether.v3");
     if(!g_mx||!m) return false;
     S=(Shared*)MapViewOfFile(m,FILE_MAP_ALL_ACCESS,0,0,0); if(!S) return false;
     Lock k; g_self=inst-1; Peer& p=S->peer[g_self];
@@ -102,7 +111,7 @@ void local::Pump(){
     { Lock k; Peer& me=S->peer[g_self];
       while(me.er!=me.ew) evs.push_back(me.ev[me.er++%NEV]);
       for(u32 r=me.pr;r!=me.pw;r++){ int i=IndexOf(me.pkt[r%NPKT].from);
-        if(me.pkt[r%NPKT].len<0) continue;
+        if(me.pkt[r%NPKT].len<0||me.pkt[r%NPKT].due>Now()) continue;
         if(i>=0&&!g_accepted[i]&&!g_asked[i]){ g_asked[i]=true; Ev e={1202,8}; P2PRequest q={IdOf(i)}; memcpy(e.data,&q,8); evs.push_back(e);} } }
     for(auto& e:evs){ auto copy=g_cbs; for(auto& c:copy) if(c.first==e.id) c.second->Run(e.data); }
 }
@@ -183,9 +192,9 @@ class MM { public:
 // ---- ISteamNetworking005 ---------------------------------------------------
 struct P2PState { u8 active,connecting,err,relay; int bytes,packets; u32 ip; unsigned short port; };
 static Packet* Next(int chan){ // oldest readable packet; unaccepted senders stay queued
-    Peer& me=S->peer[g_self];
+    Peer& me=S->peer[g_self]; double now=Now();
     for(u32 r=me.pr;r!=me.pw;r++){ Packet& p=me.pkt[r%NPKT]; int i=IndexOf(p.from);
-        if(i<0) p.len=-1; if(p.len>=0&&p.chan==chan&&g_accepted[i]) return &p; }
+        if(i<0) p.len=-1; if(p.len>=0&&p.chan==chan&&g_accepted[i]&&p.due<=now) return &p; }
     while(me.pr!=me.pw&&me.pkt[me.pr%NPKT].len<0) me.pr++;
     return 0; }
 class Net { public:
@@ -194,7 +203,9 @@ class Net { public:
     if(i<0) return false; g_accepted[i]=to; Peer& p=S->peer[i];
     if(type<2&&p.pw-p.pr>=NPKT/2) return true; // a real network drops too
     if(p.pw-p.pr>=NPKT){ if(type>=2) Log("[local] reliable packet lost, queue full"); return type<2; }
-    Packet& q=p.pkt[p.pw%NPKT]; q.from=local::SelfId(); q.len=n; q.chan=chan; memcpy(q.data,d,n); p.pw++; return true; }
+    ReadNet(); double due=0; g_sent++; if(g_delay>0||g_jitter>0||g_loss>0){ due=Now()+g_delay+g_jitter*Chance(); bool lost=Chance()*100<g_loss; if(lost){ g_lost++; if(type<2) return true; due+=2*g_delay+100; } // reliable: sent once more
+        if(type>=2){ if(due<g_last[i]) due=g_last[i]; g_last[i]=due; } }
+    Packet& q=p.pkt[p.pw%NPKT]; q.due=due; q.from=local::SelfId(); q.len=n; q.chan=chan; memcpy(q.data,d,n); p.pw++; return true; }
  virtual bool IsP2PPacketAvailable(u32* n,int chan){ Lock k; Packet* p=Next(chan); if(n)*n=p?p->len:0; return p!=0; }
  virtual bool ReadP2PPacket(void* d,u32 cb,u32* n,u64* from,int chan){
     Lock k; Packet* p=Next(chan); if(!p) return false; u32 c=(u32)p->len<cb?p->len:cb; memcpy(d,p->data,c); if(n)*n=c; if(from)*from=p->from; p->len=-1;
