@@ -119,7 +119,7 @@ static BOOL WINAPI hFolder(HWND h,LPSTR out,int id,BOOL create){
     if(f==CSIDL_LOCAL_APPDATA||f==CSIDL_APPDATA||f==CSIDL_PERSONAL){ strcpy_s(out,MAX_PATH,g_save); return TRUE; }
     return rFolder(h,out,id,create); }
 
-// Virtual gamepad per copy, driven by mod\pad.py through shared memory.
+// Virtual gamepad per copy, driven by mod\tests\pad.py through shared memory.
 struct Pad { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; };
 struct PadState { DWORD packet; Pad pad; };
 static Pad* g_pads; static DWORD (WINAPI *rPad)(DWORD,PadState*);
@@ -172,7 +172,7 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
     } else {
         GetEnvironmentVariableA("JT_DIR",dir,sizeof dir); sprintf_s(log,"%s\\journey%d.log",dir,g_inst); sprintf_s(g_save,"%s\\save%d",dir,g_inst);
         g_log=_fsopen(log,"w",_SH_DENYNO);
-        if(!g_log||GetFileAttributesA(g_save)==INVALID_FILE_ATTRIBUTES){ MessageBoxA(0,"JT_DIR is wrong; use mod\\run.ps1","JourneyTogether",0); return FALSE; }
+        if(!g_log||GetFileAttributesA(g_save)==INVALID_FILE_ATTRIBUTES){ MessageBoxA(0,"JT_DIR is wrong; use mod\\tests\\run.ps1","JourneyTogether",0); return FALSE; }
         if(!local::Init(g_inst)) { MessageBoxA(0,"Local test mode failed to start","JourneyTogether",0); return FALSE; } }
     strcpy_s(g_dir,dir); const char* st="steam_api64.dll"; bool ok=true;
     ok&=Patch(st,"SteamInternal_ContextInit",hContextInit,(void**)&rContextInit);

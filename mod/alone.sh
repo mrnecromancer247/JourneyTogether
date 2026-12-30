@@ -1,6 +1,0 @@
-#!/bin/sh
-# alone.sh: two copies on one level, no party: they must never meet (the fake Steam does list public rooms). Then an invite: now they must.
-cd /d/DEV/JourneyTogether/mod; R=../runtime; W=720 H=480 sh scenario.sh Level_Desert 2 1-2 | tail -1; powershell -ExecutionPolicy Bypass -File mute.ps1 >/dev/null; for i in 1 2 3 4; do python pad.py 1,2 NONE 4 0 $((i%2*2-1)); done; sleep 4
-echo "strangers: $(cat $R/journey[12].log | grep -ac 'JoinLobby\|\[local\] CreateLobby\|P2P send') real Steam calls, linked $(python hosts.py | grep -c 'linked 1')"; grep -a "room\]" $R/journey1.log | tail -3 | cut -c1-70
-sh lua.sh 1 '@invite'; for i in 1 2 3 4 5 6 7 8; do python pad.py 1,2 NONE 3 0 $((i%2*2-1)); [ $(python hosts.py | grep -c 'linked 1') = 2 ] && break; done; echo "after the invite: linked $(python hosts.py | grep -c 'linked 1') after $((i*3)) s"; python triopose.py; grep -a "crash\]" $R/journey[12].log | head
-sh lua.sh 2 '@leave'; sleep 5; python pad.py 1,2 NONE 4 0 1; echo "after leaving: linked $(python hosts.py | grep -c 'linked 1')"; python triopose.py; sh lua.sh 1 '@invite'; for i in 1 2 3 4 5 6; do python pad.py 1,2 NONE 3 0 $((i%2*2-1)); [ $(python hosts.py | grep -c 'linked 1') = 2 ] && break; done; echo "invited again: linked $(python hosts.py | grep -c 'linked 1') after $((i*3)) s"

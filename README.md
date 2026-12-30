@@ -28,6 +28,6 @@ Send `JourneyTogether\logs\JourneyTogether.log` from every player.
 
 ## Building
 
-`mod/` is the mod (C++, `mod/compile.sh`) with its test scripts, `launcher/` is the launcher (C#, `launcher/build.sh`). `launcher/package.sh` makes the archive. The game itself is not included and is needed to play.
+`mod/` is the mod (C++, `mod/compile.sh`) with its test scripts in `mod/tests/`, `launcher/` is the launcher (C#, `launcher/build.sh`). `launcher/package.sh` makes the archive. The game itself is not included and is needed to play.
 
 This is a fan project, not affiliated with thatgamecompany or Annapurna Interactive.

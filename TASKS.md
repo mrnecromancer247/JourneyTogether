@@ -1,6 +1,6 @@
 # Notes for whoever works on the mod next
 
-The whole picture: `STATUS.md`. The mod is in `mod/`, the launcher in `launcher/`.
+The whole picture: `STATUS.md`. The mod is in `mod/`, its test scripts in `mod/tests/` (run them from anywhere, they find their folder), the launcher in `launcher/`.
 
 ## Where it stands
 
@@ -16,15 +16,15 @@ Not checked:
 
 ## How to test
 
-- Build: `sh mod/compile.sh`. Four copies: `sh mod/four.sh Level_Cave`, they place themselves 2 by 2 and without sound. Close: `sh mod/stop.sh`.
+- Build: `sh mod/compile.sh`. Four copies: `sh mod/tests/four.sh Level_Cave`, they place themselves 2 by 2 and without sound. Close: `sh mod/tests/stop.sh`.
 - Send no commands to the copies (`lua.sh`, `state.sh`) until `four.sh` has written `sees`: a command during loading crashes a copy.
-- `sh mod/lua.sh <copy> "game:QueueLevel('Level_Cave',true,true)"`: load a level. For a party send it to all four.
-- `python mod/check4.py 0.5`: who sees whom. `sh mod/views.sh`: a picture of all windows in `runtime/shots/all.png`.
-- `sh mod/awake.sh <seconds>`: keeps the travellers from falling asleep. `sh mod/seatall.sh x y z`: seats everybody at an altar; if it says `seated 0000`, the level was still showing its intro, repeat.
-- Three players: `sh mod/trio.sh start Level_Desert`, `sh mod/trio.sh altar Canyon`. Crash and return: `sh mod/comeback.sh 7`. No strangers: `sh mod/alone.sh`.
-- Change of the leader: `sh mod/fishfew.sh 4 1-2_2-3_3-4_4-1 "1 2 3" 56 4:1:@leave 16:4:@invite 32:0:stale 34:1:kill 45:2:kill` for carpets, `sh mod/leadercave.sh` for guardians.
-- The whole Cave: `sh mod/cavestart.sh`, then `attack1.sh` and `cavehop.sh`. Big carpets: `sh mod/ridestart.sh`, after the vision `python mod/ride.py 34`.
-- Songs, lifting, scarf: `fishtest.sh`, `fishsong.sh`, `fishlift.py`, `fishcharge.py`. Achievements: `python mod/ach.py` shows what was given and what waits for the end.
+- `sh mod/tests/lua.sh <copy> "game:QueueLevel('Level_Cave',true,true)"`: load a level. For a party send it to all four.
+- `python mod/tests/check4.py 0.5`: who sees whom. `sh mod/tests/views.sh`: a picture of all windows in `runtime/shots/all.png`.
+- `sh mod/tests/awake.sh <seconds>`: keeps the travellers from falling asleep. `sh mod/tests/seatall.sh x y z`: seats everybody at an altar; if it says `seated 0000`, the level was still showing its intro, repeat.
+- Three players: `sh mod/tests/trio.sh start Level_Desert`, `sh mod/tests/trio.sh altar Canyon`. Crash and return: `sh mod/tests/comeback.sh 7`. No strangers: `sh mod/tests/alone.sh`.
+- Change of the leader: `sh mod/tests/fishfew.sh 4 1-2_2-3_3-4_4-1 "1 2 3" 56 4:1:@leave 16:4:@invite 32:0:stale 34:1:kill 45:2:kill` for carpets, `sh mod/tests/leadercave.sh` for guardians.
+- The whole Cave: `sh mod/tests/cavestart.sh`, then `attack1.sh` and `cavehop.sh`. Big carpets: `sh mod/tests/ridestart.sh`, after the vision `python mod/tests/ride.py 34`.
+- Songs, lifting, scarf: `fishtest.sh`, `fishsong.sh`, `fishlift.py`, `fishcharge.py`. Achievements: `python mod/tests/ach.py` shows what was given and what waits for the end.
 - Launcher: `sh launcher/build.sh test`, `sh launcher/package.sh`, then `python launcher/check.py <empty folder>`.
 
 ## Rules

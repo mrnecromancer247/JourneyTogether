@@ -1,3 +1,7 @@
 *.sh text eol=lf
 *.bat text eol=crlf
 *.dll binary
+# Test tools: not counted in the language bar on GitHub
+mod/tests/** linguist-detectable=false
+launcher/check.py linguist-detectable=false
+launcher/icon.py linguist-detectable=false
