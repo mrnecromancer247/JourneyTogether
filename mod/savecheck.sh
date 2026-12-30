@@ -1,6 +1,6 @@
 #!/bin/sh
 # savecheck.sh: with four copies running, make each save; the own saves must change, the players' own must not. Copies 1, 3: cloud on; 2, 4: off.
-cd /d/DEV/JourneyTogether/mod; R=../runtime; O=../test/JourneyTogetherSave
+cd /d/DEV/JourneyTogether/mod; R=../runtime; O=../test/JourneyTogether/saves
 for c in 1 2 3 4; do md5sum "$R/save$c/Annapurna Interactive/Journey/Steam/SAVE.BIN" $O/SAVE$c.BIN; done > $R/before.md5
 T=$(date +%s); for c in 1 2 3 4; do sh lua.sh $c "out('save',pcall(function() game:SaveToFile() end))"; done; sleep 3
 for c in 1 2 3 4; do M=$O/SAVE$c.BIN; [ $(stat -c %Y $M) -ge $T ] && w=written || w="NOT WRITTEN"

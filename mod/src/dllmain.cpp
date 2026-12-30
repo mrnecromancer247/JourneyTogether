@@ -38,7 +38,7 @@ static void unregCb(void* c){ if(!g_inst||!local::UnregisterCallback(c)) rUnregC
 static void regRes(void* c,uint64_t h){ if(!g_inst||!local::RegisterCallResult(c,h)) rRegRes(c,h); }
 static void unregRes(void* c,uint64_t h){ if(!g_inst||!local::UnregisterCallResult(c,h)) rUnregRes(c,h); }
 static void *g_friends, *g_names, *g_utils; static char g_dir[MAX_PATH];
-// The mod has a save of its own: JourneyTogetherSave\SAVE.BIN next to Journey.exe. The game keeps SAVE.BIN in the Steam cloud
+// The mod has a save of its own: JourneyTogether\saves\SAVE.BIN next to Journey.exe. The game keeps SAVE.BIN in the Steam cloud
 // (ISteamRemoteStorage: 0 FileWrite, 1 FileRead, 6 FileDelete, 13 FileExists, 15 GetFileSize), or, when the cloud is off, in
 // AppData\Local through fopen (its only user of that name is 0x139ac0). Both ways lead to the own save. It begins as a copy of the player's
 // own save; after that the own save is neither read nor written while the mod is installed.
@@ -67,8 +67,8 @@ static void* OwnStore(void* real){
     static BYTE b[0x10000]; int n=Real<bool>(13,"SAVE.BIN")?Real<int>(15,"SAVE.BIN"):0; if(n<=0||n>(int)sizeof b){ Log("[save] no save to begin from"); return g_store; }
     if(Real<int>(1,"SAVE.BIN",(void*)b,n)==n&&OwnWrite(b,n)) Log("[save] own save begins as a copy of the player's save"); return g_store; }
 static bool OwnFolder(){ // before the game can ask for its save
-    char* n; GetModuleFileNameA(0,g_own,sizeof g_own); n=strrchr(g_own,'\\'); if(!n) return false; strcpy_s(n+1,sizeof g_own-(n+1-g_own),"JourneyTogetherSave");
-    CreateDirectoryA(g_own,0); DWORD a=GetFileAttributesA(g_own); char t[MAX_PATH]; sprintf_s(t,"%s\\write%d.tmp",g_own,g_inst); FILE* f=_fsopen(t,"wb",_SH_DENYNO); if(f){ fclose(f); DeleteFileA(t); }
+    char* n; GetModuleFileNameA(0,g_own,sizeof g_own); n=strrchr(g_own,'\\'); if(!n) return false; strcpy_s(n+1,sizeof g_own-(n+1-g_own),"JourneyTogether");
+    CreateDirectoryA(g_own,0); strcat_s(g_own,"\\saves"); CreateDirectoryA(g_own,0); DWORD a=GetFileAttributesA(g_own); char t[MAX_PATH]; sprintf_s(t,"%s\\write%d.tmp",g_own,g_inst); FILE* f=_fsopen(t,"wb",_SH_DENYNO); if(f){ fclose(f); DeleteFileA(t); }
     size_t k=strlen(g_own); if(g_inst) sprintf_s(g_own+k,sizeof g_own-k,"\\SAVE%d.BIN",g_inst); else strcpy_s(g_own+k,sizeof g_own-k,"\\SAVE.BIN");
     return f&&a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_DIRECTORY); }
 static FILE* (*rFopen)(const char*,const char*);
@@ -149,6 +149,17 @@ static void HookLog(){
     DWORD o; VirtualProtect(p,16,PAGE_EXECUTE_READWRITE,&o); BYTE j[14]={0xFF,0x25,0,0,0,0}; void* t=(void*)GameLog; memcpy(j+6,&t,8); memcpy(p,j,14);
     VirtualProtect(p,16,o,&o); FlushInstructionCache(GetCurrentProcess(),p,16); }
 
+// Started from Steam the game stays the ordinary Journey. The mod wakes up when the launcher asks for it (it keeps touching JourneyTogether\start until the game runs)
+// or when Steam starts the game because a friend's invite was accepted.
+static bool Wanted(const char* dir){
+    if(strstr(GetCommandLineA(),"+connect_lobby")) return true; char f[MAX_PATH]; sprintf_s(f,"%s\\JourneyTogether\\start",dir); WIN32_FILE_ATTRIBUTE_DATA a; if(!GetFileAttributesExA(f,GetFileExInfoStandard,&a)) return false;
+    FILETIME n; GetSystemTimeAsFileTime(&n); ULARGE_INTEGER x={n.dwLowDateTime,n.dwHighDateTime},y={a.ftLastWriteTime.dwLowDateTime,a.ftLastWriteTime.dwHighDateTime}; long long age=(long long)(x.QuadPart-y.QuadPart)/10000000; return age>-60&&age<60; }
+// One log for all starts, each begins with a line of its own; the launcher writes into it too. Past 20 MB it becomes JourneyTogether.old.log and a new one begins.
+static void OpenLog(const char* dir){
+    char d[MAX_PATH],f[MAX_PATH],old[MAX_PATH],v[32]="?"; sprintf_s(d,"%s\\JourneyTogether",dir); CreateDirectoryA(d,0); sprintf_s(f,"%s\\version.txt",d); if(FILE* q=_fsopen(f,"r",_SH_DENYNO)){ if(fscanf_s(q,"%31s",v,(unsigned)sizeof v)!=1) strcpy_s(v,"?"); fclose(q); }
+    strcat_s(d,"\\logs"); CreateDirectoryA(d,0); sprintf_s(f,"%s\\JourneyTogether.log",d); sprintf_s(old,"%s\\JourneyTogether.old.log",d);
+    WIN32_FILE_ATTRIBUTE_DATA a; if(GetFileAttributesExA(f,GetFileExInfoStandard,&a)&&(a.nFileSizeHigh||a.nFileSizeLow>20u<<20)) MoveFileExA(f,old,MOVEFILE_REPLACE_EXISTING);
+    g_log=_fsopen(f,"a",_SH_DENYNO); if(!g_log) return; SYSTEMTIME t; GetLocalTime(&t); fprintf(g_log,"\n======== %04d-%02d-%02d %02d:%02d:%02d  the game starts, JourneyTogether %s ========\n",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,v); fflush(g_log); }
 BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
     if(why!=DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(h); InitializeCriticalSection(&g_cs);
@@ -156,8 +167,8 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
     char log[MAX_PATH]="",dir[MAX_PATH]="";
     if(g_inst<1||g_inst>4){ // normal play through Steam: only the real game, never the test folder
         g_inst=0; char exe[MAX_PATH]=""; GetModuleFileNameA(0,exe,sizeof exe); char* n=strrchr(exe,'\\'); if(!n||_stricmp(n+1,"Journey.exe")) return TRUE;
-        strcpy_s(dir,exe); *strrchr(dir,'\\')=0; sprintf_s(log,"%s\\JT_TEST_ONLY",dir); if(GetFileAttributesA(log)!=INVALID_FILE_ATTRIBUTES) return TRUE;
-        sprintf_s(log,"%s\\JourneyTogether.log",dir); g_log=_fsopen(log,"w",_SH_DENYNO);
+        strcpy_s(dir,exe); *strrchr(dir,'\\')=0; sprintf_s(log,"%s\\JT_TEST_ONLY",dir); if(GetFileAttributesA(log)!=INVALID_FILE_ATTRIBUTES||!Wanted(dir)) return TRUE;
+        OpenLog(dir);
     } else {
         GetEnvironmentVariableA("JT_DIR",dir,sizeof dir); sprintf_s(log,"%s\\journey%d.log",dir,g_inst); sprintf_s(g_save,"%s\\save%d",dir,g_inst);
         g_log=_fsopen(log,"w",_SH_DENYNO);
@@ -169,7 +180,7 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
     ok&=Patch(st,"SteamAPI_RegisterCallResult",hRegRes,(void**)&rRegRes); ok&=Patch(st,"SteamAPI_UnregisterCallResult",hUnregRes,(void**)&rUnregRes);
     ok&=Patch(st,"SteamAPI_RunCallbacks",hRun,(void**)&rRun);
     ok&=Patch("api-ms-win-crt-stdio-l1-1-0.dll","fopen",hFopen,(void**)&rFopen);
-    if(ok&&!OwnFolder()){ MessageBoxA(0,"The folder JourneyTogetherSave next to Journey.exe cannot be written to.\nThe mod keeps its own save there.","JourneyTogether",0); return FALSE; }
+    if(ok&&!OwnFolder()){ MessageBoxA(0,"The folder JourneyTogether\\saves next to Journey.exe cannot be written to.\nThe mod keeps its own save there.","JourneyTogether",0); return FALSE; }
     if(g_inst){
     ok&=Patch("KERNEL32.dll","CreateMutexA",hMutex,(void**)&rMutex); ok&=Patch("SHELL32.dll","SHGetSpecialFolderPathA",hFolder,(void**)&rFolder);
     ok&=Patch("KERNEL32.dll","GetProcAddress",hProc,(void**)&rProc);
@@ -181,6 +192,6 @@ BOOL WINAPI DllMain(HINSTANCE h,DWORD why,void*){
     char gd[4]=""; GetEnvironmentVariableA("JT_GUARD",gd,4); if(g_inst&&gd[0]) multi::GuardHeap();
     multi::WatchCrashes();
 #ifndef JT_TWO
-    char no[4]=""; GetEnvironmentVariableA("JT_NOMULTI",no,4); if(g_inst&&no[0]) Log("[multi] off for this test"); else if(!multi::Install()){ Log("[multi] unavailable"); MessageBoxA(0,"This version of Journey.exe is not supported by the four-player mod.\nRun uninstall.bat to play without it.","JourneyTogether",0); return FALSE; } // half installed is worse than not at all
+    char no[4]=""; GetEnvironmentVariableA("JT_NOMULTI",no,4); if(g_inst&&no[0]) Log("[multi] off for this test"); else if(!multi::Install()){ Log("[multi] unavailable"); MessageBoxA(0,"This version of Journey.exe is not supported by the four-player mod.\nStart the game from Steam to play without it.","JourneyTogether",0); return FALSE; } // half installed is worse than not at all
 #endif
     if(g_inst) HookLog(); if(!InstallConsole(dir,g_inst)) Log("[mod] console unavailable"); Log("[mod] loaded, copy %d",g_inst); return TRUE; }

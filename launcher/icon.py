@@ -1,0 +1,10 @@
+# icon.py: draws the launcher's icon (own drawing: dunes, a mountain and its light)
+from PIL import Image, ImageDraw, ImageFilter
+S=1024; im=Image.new('RGB',(S,S)); d=ImageDraw.Draw(im); a,b=(150,62,36),(250,205,135)
+for y in range(S): t=y/S; d.line([(0,y),(S,y)],fill=tuple(int(p+(q-p)*t) for p,q in zip(a,b)))
+g=Image.new('L',(S,S)); ImageDraw.Draw(g).ellipse((180,60,844,724),fill=190); im.paste((255,238,196),mask=g.filter(ImageFilter.GaussianBlur(120)))
+d=ImageDraw.Draw(im); d.polygon([(150,800),(400,420),(470,300),(512,400),(554,300),(624,420),(874,800)],fill=(176,86,48))
+g=Image.new('L',(S,S)); ImageDraw.Draw(g).polygon([(496,400),(470,0),(554,0),(528,400)],fill=255); im.paste((255,252,232),mask=g.filter(ImageFilter.GaussianBlur(14)))
+d=ImageDraw.Draw(im); d.ellipse((-500,700,900,1700),fill=(233,150,80)); d.ellipse((250,770,1700,1800),fill=(248,196,120))
+m=Image.new('L',(S,S)); ImageDraw.Draw(m).rounded_rectangle((0,0,S-1,S-1),220,fill=255); im.putalpha(m)
+im.save('build/icon.ico',sizes=[(n,n) for n in (16,24,32,48,64,128,256)])

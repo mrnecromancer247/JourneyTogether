@@ -1,0 +1,6 @@
+#!/bin/sh
+# build.sh [test]: the launcher into launcher/build; "test" makes test.exe, which takes its addresses from the environment (JTL_...)
+cd "$(dirname "$0")"; mkdir -p build; V=$(cat VERSION); N=${V%-beta}; case $N in *.*.*) ;; *.*) N=$N.0;; *) N=$N.0.0;; esac; [ -f build/icon.ico ] || python icon.py || exit 1
+echo "using System.Reflection; [assembly: AssemblyVersion(\"$N.0\")] [assembly: AssemblyFileVersion(\"$N.0\")] [assembly: AssemblyTitle(\"JourneyTogether\")] [assembly: AssemblyProduct(\"JourneyTogether\")] [assembly: System.Runtime.Versioning.TargetFramework(\".NETFramework,Version=v4.8\")]" > build/Info.cs
+F=C:/Windows/Microsoft.NET/Framework64/v4.0.30319; O=JourneyTogether.exe; D=""; [ "$1" = test ] && { O=test.exe; D="-define:TEST"; }
+MSYS2_ARG_CONV_EXCL='*' "/c/Program Files/Microsoft Visual Studio/18/Community/MSBuild/Current/Bin/Roslyn/csc.exe" -nologo -target:winexe -optimize+ -platform:x64 $D -win32icon:build/icon.ico -out:build/$O -lib:$F,$F/WPF -r:PresentationFramework.dll -r:PresentationCore.dll -r:WindowsBase.dll -r:System.Xaml.dll -r:System.Web.Extensions.dll -r:System.IO.Compression.dll -r:System.IO.Compression.FileSystem.dll Core.cs Text.cs Window.cs build/Info.cs && echo "launcher $O $V built"

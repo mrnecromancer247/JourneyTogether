@@ -44,7 +44,8 @@ static Mate* Find(u64 id){ for(auto& m:g_members) if(m.id==id) return &m; return
 // Friends we have just left: their last packets look like a new call, and the game would answer and hang in a dead link.
 static std::vector<std::pair<u64,ULONGLONG>> g_former; static bool Former(u64 id){ ULONGLONG now=GetTickCount64(); for(auto& f:g_former) if(f.first==id&&now<f.second) return true; return false; }
 static bool g_joining, g_wantInvite;
-static bool Busy(){ return g_party||g_joining; }
+// The game never searches for strangers while the mod is on, not even without a party (the user's wish): without friends it waits in the virtual room alone.
+static bool Busy(){ return true; }
 static u64 g_gameLobby;                           // real lobby the game itself is in
 static bool g_in, g_peerIn, g_announced;          // who is in the virtual room
 static bool g_listVirtual, g_connected, g_hangUp; // g_connected: the game's own call with the friend is open
@@ -70,7 +71,7 @@ static int g_wish, g_colour; static u32 g_ticket; static ULONGLONG g_calm; stati
 static u32 NextTicket(){ u32 t=g_ticket; for(auto& m:g_members) if(m.ticket>t) t=m.ticket; return t+1; }
 static bool Beats(u32 a,u64 ida,u32 b,u64 idb){ if(a==b) return ida<idb; return a&&(!b||a<b); }
 static void ReadWish(){ char* n; GetModuleFileNameA(0,g_colourFile,sizeof g_colourFile); n=strrchr(g_colourFile,'\\'); if(!n){ g_colourFile[0]=0; return; } char no[4]=""; GetEnvironmentVariableA("JT_INSTANCE",no,sizeof no);
-    sprintf_s(n+1,sizeof g_colourFile-(n+1-g_colourFile),"JourneyTogetherSave\\colour%s.txt",no); FILE* f=_fsopen(g_colourFile,"r",_SH_DENYNO); if(!f) return; int c=0; if(fscanf_s(f,"%d",&c)==1&&c>0&&c<party::COLOURS) g_wish=c; fclose(f); Log("[party] robe colour %d",g_wish); }
+    sprintf_s(n+1,sizeof g_colourFile-(n+1-g_colourFile),"JourneyTogether\\saves\\colour%s.txt",no); FILE* f=_fsopen(g_colourFile,"r",_SH_DENYNO); if(!f) return; int c=0; if(fscanf_s(f,"%d",&c)==1&&c>0&&c<party::COLOURS) g_wish=c; fclose(f); Log("[party] robe colour %d",g_wish); }
 static void KeepWish(){ FILE* f=g_colourFile[0]?_fsopen(g_colourFile,"w",_SH_DENYWR):0; if(!f){ Log("[party] the robe colour could not be kept"); return; } fprintf(f,"%d\n",g_wish); fclose(f); }
 
 // ---- control messages between the two mods ----------------------------------
@@ -131,7 +132,7 @@ struct RawCb : CCallbackBase { // everything Steam reports passes here before th
         case 505: if(who==g_party||on) return; break;
         case 506: if(on&&who==g_party){ RefreshMembers(); return; } if(on) return; break;
         case 507: if(on) return; break;
-        case 1202: if(!on){ if(!Former(who)) break; Call<bool>(S.net,netClose,who); return; } if(!Find(who)) RefreshMembers(); if(Find(who)){ Call<bool>(S.net,netAccept,who); SendState(); } else { Log("[party] refused stranger %llu",who); Call<bool>(S.net,netClose,who); } return;
+        case 1202: if(!on){ Call<bool>(S.net,netClose,who); return; } if(!Find(who)) RefreshMembers(); if(Find(who)){ Call<bool>(S.net,netAccept,who); SendState(); } else { Log("[party] refused stranger %llu",who); Call<bool>(S.net,netClose,who); } return;
         case 1203: if(!on) break; if(Find(who)){ Log("[party] link to friend %llu failed, retrying",who); if(who==g_peer&&g_connected){ EndCall(false); g_hangUp=true; } } return; }
         ToGame(id,p); } };
 
@@ -162,14 +163,14 @@ static int xChatGet(Proxy* p,u64 id,int i,u64* user,void* d,int cb,int* type){ i
     if(i<0||(size_t)i>=g_chat.size()) return 0; Msg& m=g_chat[i]; if(user)*user=m.user; if(type)*type=1; int n=(std::min)(cb,(int)m.d.size()); memcpy(d,m.d.data(),n); return n; }
 
 static bool nSend(Proxy* p,u64 to,const void* d,u32 n,int type,int ch){
-    if(!g_party) return Former(to)||Call<bool>(p->real,netSend,to,d,n,type,ch);
+    if(!g_party) return Former(to);
     if(to!=g_peer) return false;
     if(!g_connected){ if(!IsDial(d,n)) return true; g_connected=true; Log("[party] calling friend"); }
     return Call<bool>(p->real,netSend,to,d,n,type,ch); }
-static bool nAvail(Proxy* p,u32* n,int ch){ if(!g_party) return Call<bool>(p->real,netAvail,n,ch); bool a=g_connected&&!g_q.empty(); if(n)*n=a?(u32)g_q.front().size():0; return a; }
-static bool nRead(Proxy* p,void* d,u32 cb,u32* n,u64* from,int ch){ if(!g_party) return Call<bool>(p->real,netRead,d,cb,n,from,ch);
+static bool nAvail(Proxy* p,u32* n,int ch){ if(!g_party){ if(n) *n=0; return false; } bool a=g_connected&&!g_q.empty(); if(n)*n=a?(u32)g_q.front().size():0; return a; }
+static bool nRead(Proxy* p,void* d,u32 cb,u32* n,u64* from,int ch){ if(!g_party) return false;
     if(!g_connected||g_q.empty()) return false; auto& q=g_q.front(); u32 c=(std::min)(cb,(u32)q.size()); memcpy(d,q.data(),c); if(n)*n=c; if(from)*from=g_peer; g_q.pop_front(); return true; }
-static bool nAccept(Proxy* p,u64 id){ if(!g_party) return Call<bool>(p->real,netAccept,id); if(id!=g_peer) return false; g_connected=true; Log("[party] answered friend"); return true; }
+static bool nAccept(Proxy* p,u64 id){ if(!g_party||id!=g_peer) return false; g_connected=true; Log("[party] answered friend"); return true; }
 static bool nClose(Proxy* p,u64 id){ if(g_party&&id==g_peer){ EndCall(true); return true; } return Call<bool>(p->real,netClose,id); }
 static bool nState(Proxy* p,u64 id,void* s){ if(g_party&&(id!=g_peer||!g_connected)){ memset(s,0,20); return false; } return Call<bool>(p->real,netState,id,s); }
 

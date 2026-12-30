@@ -38,11 +38,11 @@ for num,(x0,y0,z0,x1,y1,z1) in sorted(M):
     if not S: print('   no stones there yet'); continue
     a=max(S,key=lambda s:max((s[0][0]-t[0][0])**2+(s[0][2]-t[0][2])**2 for t in S))[0]; e=max(S,key=lambda t:(a[0]-t[0][0])**2+(a[2]-t[0][2])**2)[0]
     def near(s): d=((cx-s[0])**2+(cz-s[2])**2)**.5; return s[0]+(cx-s[0])*3.4/d,s[1]-.6,s[2]+(cz-s[2])*3.4/d
-    w=[put(1,*near(a),6),put(2,*near(e),6),put(3,cx,(a[1]+e[1])/2-.4,cz,6)]; time.sleep(1.5); f=[os.path.getmtime('../test/JourneyTogetherSave/SAVE%d.BIN'%n) for n in cs]
+    w=[put(1,*near(a),6),put(2,*near(e),6),put(3,cx,(a[1]+e[1])/2-.4,cz,6)]; time.sleep(1.5); f=[os.path.getmtime('../test/JourneyTogether/saves/SAVE%d.BIN'%n) for n in cs]
     subprocess.Popen([sys.executable,'pad.py','1,2','B','1.6']); t=time.time(); got={}
     while time.time()-t<8:
         for n in cs:
             if n not in got and has(n,num): got[n]=round(time.time()-t,1)
         time.sleep(.05)
     print('   after the song:',got,'stones off',[bool(c.rd(p+0xa1,1)[0]) for c in (cs[1],) for _,p in S].count(True)); [x.wait() for x in w]; time.sleep(3)
-    put(4,cx,(a[1]+e[1])/2-.4,cz,4).wait(); time.sleep(3.5); print('   the late one:',bool(has(4,num)),'| all',[has(n,num) for n in cs],'| saves written',[os.path.getmtime('../test/JourneyTogetherSave/SAVE%d.BIN'%n)>g for n,g in zip(cs,f)],flush=True)
+    put(4,cx,(a[1]+e[1])/2-.4,cz,4).wait(); time.sleep(3.5); print('   the late one:',bool(has(4,num)),'| all',[has(n,num) for n in cs],'| saves written',[os.path.getmtime('../test/JourneyTogether/saves/SAVE%d.BIN'%n)>g for n,g in zip(cs,f)],flush=True)

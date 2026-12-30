@@ -12,3 +12,7 @@
 __pycache__/
 *.obj
 *.pdb
+# What the players get goes to GitHub Releases, not into the repository
+/dist/
+/launcher/build/
+/backup/*.bundle
