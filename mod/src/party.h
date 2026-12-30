@@ -25,6 +25,8 @@ void SetSpot(const float* p);          // a safe place beside this player while 
 bool SpotOfHost(float* p); uint64_t HostToReach(); void AtHost(); // after an invite: where to appear once on the host's level; AtHost: done
 bool Active(); bool Joining(); int Limit();         // Joining: a create or join request is on its way
 struct Member { uint64_t id; int state; }; int Members(Member out[3]); // state 0 linking, 1 connected, 2 silent for a while
+// Robe colours: 0 red, for anybody; 1..COLOURS-1 for one player of the party at a time.
+enum { COLOURS=4 }; int Colour(uint64_t who); int Wish(); bool Free(int colour); bool Choose(int colour); // Colour: what somebody wears now, 0 outside a party; Wish: my own choice, kept in a file
 void Say(const char* text, uint64_t who=0); bool TakeNotice(std::string* text, uint64_t* who); // short news for the player; who: a name goes first
 int Friends(uint64_t out[3]);          // the other members we have a link to
 uint64_t GamePartner(); bool GameConnected(); uint64_t Self(); // GamePartner: whom the game's own two-player link belongs to

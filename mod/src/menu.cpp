@@ -14,17 +14,18 @@ typedef uint64_t u64; typedef uint32_t u32; typedef uint8_t u8; typedef std::wst
 // ---- all texts ---------------------------------------------------------------
 static const wchar_t *T_TITLE=L"JOURNEY TOGETHER", *T_INVITE=L"Invite friend", *T_LEAVE=L"Leave party", *T_CLOSE=L"Close", *T_PARTY=L"Party",
  *T_YOU=L"you", *T_NOPARTY=L"You are travelling alone", *T_WAIT=L"Waiting for a friend\x2026", *T_BUSY=L"Connecting\x2026",
- *T_LINKING=L"connecting\x2026", *T_LINKED=L"connected", *T_LOST=L"no answer", *T_FULL=L"Party is full", *T_KEYS=L"F1  or  L3 + R3   close";
+ *T_LINKING=L"connecting\x2026", *T_LINKED=L"connected", *T_LOST=L"no answer", *T_FULL=L"Party is full", *T_KEYS=L"F1  or  L3 + R3   close",
+ *T_COLOUR=L"Robe", *T_COLOURS[party::COLOURS]={L"Red",L"Turquoise",L"Green",L"Plum"};
 
 // ---- shared between the game's main thread and the thread that shows frames ----
-enum Key { kUp, kDown, kOk };
+enum Key { kUp, kDown, kOk, kLeft, kRight };
 struct Lock { static CRITICAL_SECTION c; Lock(){ EnterCriticalSection(&c); } ~Lock(){ LeaveCriticalSection(&c); } }; CRITICAL_SECTION Lock::c;
 static bool g_on; static volatile bool g_open; static std::deque<Key> g_keys;
-struct Item { Str text; bool on; int id; }; struct Row { Str name, state; int tone; };
+struct Item { Str text; bool on; int id; int colour=-1; }; struct Row { Str name, state; int tone; int colour=0; };
 struct Model { bool open=false; int sel=0, count=0; std::vector<Item> items; std::vector<Row> rows; Str head, notice; bool operator==(const Model& o) const {
     if(open!=o.open||sel!=o.sel||count!=o.count||head!=o.head||notice!=o.notice||items.size()!=o.items.size()||rows.size()!=o.rows.size()) return false;
-    for(size_t i=0;i<items.size();i++) if(items[i].text!=o.items[i].text||items[i].on!=o.items[i].on) return false;
-    for(size_t i=0;i<rows.size();i++) if(rows[i].name!=o.rows[i].name||rows[i].state!=o.rows[i].state) return false; return true; } };
+    for(size_t i=0;i<items.size();i++) if(items[i].text!=o.items[i].text||items[i].on!=o.items[i].on||items[i].colour!=o.items[i].colour) return false;
+    for(size_t i=0;i<rows.size();i++) if(rows[i].name!=o.rows[i].name||rows[i].state!=o.rows[i].state||rows[i].colour!=o.rows[i].colour) return false; return true; } };
 static Model g_model;                                  // guarded by Lock
 static void Toggle(){ Lock l; g_open=!g_open; g_keys.clear(); Log("[menu] %s",g_open?"open":"closed"); }
 static void Press(Key k){ Lock l; if(g_open) g_keys.push_back(k); }
@@ -36,7 +37,7 @@ static BOOL WINAPI hPeek(LPMSG m,HWND w,UINT a,UINT b,UINT f){
     BOOL r=rPeek(m,w,a,b,f); if(!r||!(f&PM_REMOVE)) return r; bool was=g_open;
     if(m->message==WM_KEYDOWN){ bool again=(m->lParam&0x40000000)!=0;
         switch(m->wParam){ case VK_F1: if(!again) Toggle(); m->message=WM_NULL; return r; case VK_ESCAPE: if(was&&!again) Toggle(); break;
-        case VK_UP: case 'W': Press(kUp); break; case VK_DOWN: case 'S': Press(kDown); break; case VK_RETURN: case VK_SPACE: if(!again) Press(kOk); break; } }
+        case VK_UP: case 'W': Press(kUp); break; case VK_DOWN: case 'S': Press(kDown); break; case VK_LEFT: case 'A': Press(kLeft); break; case VK_RIGHT: case 'D': Press(kRight); break; case VK_RETURN: case VK_SPACE: if(!again) Press(kOk); break; } }
     if(was&&(m->message==WM_KEYDOWN||m->message==WM_CHAR||m->message==WM_LBUTTONDOWN||m->message==WM_RBUTTONDOWN||m->message==WM_MBUTTONDOWN||m->message==WM_MOUSEWHEEL)) m->message=WM_NULL;
     return r; }
 static UINT WINAPI hRaw(HRAWINPUT h,UINT c,LPVOID d,PUINT n,UINT hs){ // releases still pass, so no key stays stuck
@@ -45,17 +46,17 @@ static UINT WINAPI hRaw(HRAWINPUT h,UINT c,LPVOID d,PUINT n,UINT hs){ // release
     return r; }
 static SHORT WINAPI hAsync(int k){ return g_open?0:rAsync(k); }
 static BOOL WINAPI hCursor(LPPOINT p){ return g_open?FALSE:rCursor(p); } // the game then skips its mouse handling
-enum { pUp=1, pDown=2, pOk=4, pBack=8, pMenu=16 };
-static void PadKeys(int now,int& was){ int hit=now&~was; was=now; if(hit&pMenu){ Toggle(); return; } if(!g_open) return; if(hit&pUp) Press(kUp); if(hit&pDown) Press(kDown); if(hit&pOk) Press(kOk); if(hit&pBack) Toggle(); }
+enum { pUp=1, pDown=2, pOk=4, pBack=8, pMenu=16, pLeft=32, pRight=64 };
+static void PadKeys(int now,int& was){ int hit=now&~was; was=now; if(hit&pMenu){ Toggle(); return; } if(!g_open) return; if(hit&pUp) Press(kUp); if(hit&pDown) Press(kDown); if(hit&pLeft) Press(kLeft); if(hit&pRight) Press(kRight); if(hit&pOk) Press(kOk); if(hit&pBack) Toggle(); }
 static DWORD WINAPI hXInput(DWORD u,XINPUT_STATE* s){
     DWORD r=rXInput(u,s); if(r||u>3) return r; static int was[4]; static WORD held[4]; static XINPUT_GAMEPAD last[4]; static DWORD packet[4];
     XINPUT_GAMEPAD& g=s->Gamepad; WORD b=g.wButtons; const WORD both=XINPUT_GAMEPAD_LEFT_THUMB|XINPUT_GAMEPAD_RIGHT_THUMB; bool open=g_open;
-    PadKeys(((b&XINPUT_GAMEPAD_DPAD_UP)||g.sThumbLY>18000?pUp:0)|((b&XINPUT_GAMEPAD_DPAD_DOWN)||g.sThumbLY<-18000?pDown:0)|(b&XINPUT_GAMEPAD_A?pOk:0)|(b&XINPUT_GAMEPAD_B?pBack:0)|((b&both)==both?pMenu:0),was[u]);
+    PadKeys(((b&XINPUT_GAMEPAD_DPAD_UP)||g.sThumbLY>18000?pUp:0)|((b&XINPUT_GAMEPAD_DPAD_DOWN)||g.sThumbLY<-18000?pDown:0)|((b&XINPUT_GAMEPAD_DPAD_LEFT)||g.sThumbLX<-22000?pLeft:0)|((b&XINPUT_GAMEPAD_DPAD_RIGHT)||g.sThumbLX>22000?pRight:0)|(b&XINPUT_GAMEPAD_A?pOk:0)|(b&XINPUT_GAMEPAD_B?pBack:0)|((b&both)==both?pMenu:0),was[u]);
     if(open||g_open){ held[u]=b; memset(&g,0,sizeof g); } else { held[u]&=b; g.wButtons=b&~held[u]; } // a button that closed the menu counts only after its release
     if(memcmp(&g,&last[u],sizeof g)){ last[u]=g; packet[u]++; } s->dwPacketNumber=packet[u]; return r; }
 static int hSce(int h,u8* d){ // PlayStation pad: buttons, sticks 0..255, triggers; connected flag at 0x4c
     int r=rSce(h,d); if(r||!d[0x4c]) return r; static int was; static u32 held; u32& b=*(u32*)d; u32 in=b; bool open=g_open;
-    PadKeys((in&0x10||d[5]<50?pUp:0)|(in&0x40||d[5]>205?pDown:0)|(in&0x4000?pOk:0)|(in&0x2000?pBack:0)|((in&6)==6?pMenu:0),was);
+    PadKeys((in&0x10||d[5]<50?pUp:0)|(in&0x40||d[5]>205?pDown:0)|(in&0x80||d[4]<40?pLeft:0)|(in&0x20||d[4]>215?pRight:0)|(in&0x4000?pOk:0)|(in&0x2000?pBack:0)|((in&6)==6?pMenu:0),was);
     if(open||g_open){ held=in; b=0; d[4]=d[5]=d[6]=d[7]=128; d[8]=d[9]=0; } else { held&=in; b=in&~held; } return r; }
 
 // ---- contents ------------------------------------------------------------------
@@ -65,13 +66,14 @@ void menu::Update(const char* (*nameOf)(u64)){
     std::string say; u64 who; while(party::TakeNotice(&say,&who)){ notice=who?Wide(nameOf(who))+L" "+Wide(say.c_str()):Wide(say.c_str()); until=now+6000; }
     if(now>until) notice.clear();
     party::Member m[3]; int n=party::Members(m); bool in=party::Active(), busy=party::Joining();
-    Model v; v.items={ {T_INVITE,party::Ready()&&!busy&&n<party::Limit()-1,0}, {T_LEAVE,in,1}, {T_CLOSE,true,2} }; if(n>=party::Limit()-1) v.items[0].text=T_FULL;
+    Model v; v.items={ {T_INVITE,party::Ready()&&!busy&&n<party::Limit()-1,0}, {T_LEAVE,in,1}, {T_CLOSE,true,2} }; int mine=in?party::Colour(party::Self()):party::Wish(); if(party::Limit()>2) v.items.insert(v.items.begin()+2,Item{Str(T_COLOUR)+L":  "+T_COLOURS[mine],true,3,mine}); if(n>=party::Limit()-1) v.items[0].text=T_FULL;
     std::deque<Key> keys; { Lock l; keys.swap(g_keys); }
     int c=(int)v.items.size(), act=-1; auto step=[&](int d){ do sel=(sel+d+c)%c; while(!v.items[sel].on); };
     static bool was; if(g_open&&!was) sel=0; was=g_open; if(!v.items[sel].on) step(1);
-    for(Key k:keys){ if(k==kUp) step(-1); else if(k==kDown) step(1); else act=v.items[sel].id; }
+    for(Key k:keys){ if(k==kUp) step(-1); else if(k==kDown) step(1); else if(k==kOk&&v.items[sel].id!=3) act=v.items[sel].id; else if(v.items[sel].id==3){ // the next colour nobody wears; red is always free
+        int to=mine; do to=(to+(k==kLeft?party::COLOURS-1:1))%party::COLOURS; while(!party::Free(to)); party::Choose(to); mine=to; v.items[sel].colour=to; v.items[sel].text=Str(T_COLOUR)+L":  "+T_COLOURS[to]; } }
     v.open=g_open; v.sel=sel; v.notice=notice; v.count=in?n+1:0; v.head=busy?T_BUSY:!in?T_NOPARTY:n?L"":T_WAIT;
-    if(in){ v.rows.push_back({Wide(nameOf(party::Self())),T_YOU,0}); for(int i=0;i<n;i++) v.rows.push_back({Wide(nameOf(m[i].id)),m[i].state==0?T_LINKING:m[i].state==1?T_LINKED:T_LOST,m[i].state}); }
+    if(in){ v.rows.push_back({Wide(nameOf(party::Self())),T_YOU,0,party::Colour(party::Self())}); for(int i=0;i<n;i++) v.rows.push_back({Wide(nameOf(m[i].id)),m[i].state==0?T_LINKING:m[i].state==1?T_LINKED:T_LOST,m[i].state,party::Colour(m[i].id)}); }
     { Lock l; g_model=v; }
     if(act==0) party::Invite(); else if(act==1) party::Leave(); else if(act==2) Toggle(); }
 
@@ -80,6 +82,7 @@ struct Canvas { int w=0,h=0; std::vector<u32> px; void Size(int W,int H){ w=W; h
     void Dot(int x,int y,u32 rgb,float a){ if(x<0||y<0||x>=w||y>=h||a<=0) return; if(a>1) a=1; u32& d=px[(size_t)y*w+x]; u32 o=0;
         for(int s=0;s<32;s+=8){ float c=s==24?255.f:(float)(rgb>>s&255), v=c*a+(float)(d>>s&255)*(1-a); o|=(u32)(v+.5f)<<s; } d=o; } };
 static const u32 GOLD=0xE9C98A, PALE=0xF6E9CF, DIM=0x94836A, RED=0xE08A6A;
+static const u32 ROBE[party::COLOURS]={0xB8472A,0x2FA3AE,0x2F8F5B,0x9A4A8C}; // as the robes look in the sun
 static float Sm(float a){ a=a<0?0:a>1?1:a; return a*a*(3-2*a); }
 struct Painter { Canvas& c; float s; HDC dc=CreateCompatibleDC(0); explicit Painter(Canvas& k,float S):c(k),s(S){} ~Painter(){ DeleteDC(dc); }
     const wchar_t* face=L"Palatino Linotype"; static const int Q=4; // text is drawn four times larger and averaged down: true letter shapes at any size
@@ -99,15 +102,17 @@ struct Painter { Canvas& c; float s; HDC dc=CreateCompatibleDC(0); explicit Pain
     void Rule(float y,float half,bool gem){ int Y=(int)(y*s), C=c.w/2, L=(int)(half*s), t=(std::max)(1,(int)(s+.3f)); // a line fading outwards, with a small diamond
         for(int i=-L;i<=L;i++) if(!gem||abs(i)>(int)(14*s)) for(int k=0;k<t;k++) c.Dot(C+i,Y+k,GOLD,.6f*(1-(float)abs(i)/L));
         if(gem){ float R=6*s; for(int j=-(int)R-1;j<=R+1;j++) for(int i=-(int)R-1;i<=R+1;i++) c.Dot(C+i,Y+j,GOLD,R-(abs(i)+abs(j))+.5f); } }
+    void Dot(float x,float y,float r,u32 rgb,float a){ float X=x*s,Y=y*s,R=r*s; for(int j=(int)(Y-R-2);j<=Y+R+2;j++) for(int i=(int)(X-R-2);i<=X+R+2;i++){ float d=sqrtf((i+.5f-X)*(i+.5f-X)+(j+.5f-Y)*(j+.5f-Y)); c.Dot(i,j,GOLD,(R+1.2f*s-d+.5f)*a); c.Dot(i,j,rgb,(R-d+.5f)*a); } } // a spot of colour with a thin gold edge
     void Glow(float y,float h){ int a=(int)(y*s),b=(int)((y+h)*s); for(int j=a;j<b;j++) for(int i=0;i<c.w;i++){ float d=fabsf(i-c.w*.5f)/(c.w*.42f), v=fabsf(j-(a+b)*.5f)/((b-a)*.5f); if(d<1&&v<1) c.Dot(i,j,GOLD,.20f*(1-d*d)*(1-v*v)); } } };
 static void DrawPanel(Canvas& c,const Model& m,float s){
-    const float W=640; c.Size((int)(W*s),(int)(660*s)); Painter p(c,s); p.Back(.86f,46);
+    const float W=640, more=(m.items.size()-3)*50.f; c.Size((int)(W*s),(int)((660+more)*s)); Painter p(c,s); p.Back(.86f,46);
     p.Text(T_TITLE,40,52,W-80,31,GOLD,1,DT_CENTER,false,5); p.Rule(116,220,true);
-    float y=142; for(size_t i=0;i<m.items.size();i++,y+=50){ bool sel=(int)i==m.sel; if(sel) p.Glow(y,46); p.Text(m.items[i].text,60,y+3,W-120,26,!m.items[i].on?DIM:sel?PALE:GOLD,m.items[i].on?1.f:.6f,DT_CENTER); }
-    p.Rule(314,220,false); wchar_t n[32]; swprintf_s(n,m.count?L"%s   %d / %d":L"%s",T_PARTY,m.count,party::Limit()); p.Text(n,60,328,W-120,22,GOLD,.9f,DT_CENTER);
-    y=370; for(auto& r:m.rows){ p.Text(r.name,90,y,290,23,PALE,1); p.Text(r.state,380,y+2,170,20,r.tone==2?RED:r.tone==1?GOLD:DIM,1,DT_RIGHT,true); y+=39; }
+    float y=142; for(size_t i=0;i<m.items.size();i++,y+=50){ bool sel=(int)i==m.sel; if(sel) p.Glow(y,46); p.Text(m.items[i].text,60,y+3,W-120,26,!m.items[i].on?DIM:sel?PALE:GOLD,m.items[i].on?1.f:.6f,DT_CENTER);
+        if(m.items[i].colour>=0){ p.Dot(198,y+23,9,ROBE[m.items[i].colour],1); if(sel){ p.Text(L"\x2039",140,y+2,30,28,PALE,1,DT_CENTER); p.Text(L"\x203A",470,y+2,30,28,PALE,1,DT_CENTER); } } }
+    p.Rule(314+more,220,false); wchar_t n[32]; swprintf_s(n,m.count?L"%s   %d / %d":L"%s",T_PARTY,m.count,party::Limit()); p.Text(n,60,328+more,W-120,22,GOLD,.9f,DT_CENTER);
+    y=370+more; for(auto& r:m.rows){ if(party::Limit()>2) p.Dot(74,y+17,7,ROBE[r.colour],1); p.Text(r.name,90,y,290,23,PALE,1); p.Text(r.state,380,y+2,170,20,r.tone==2?RED:r.tone==1?GOLD:DIM,1,DT_RIGHT,true); y+=39; }
     p.Text(m.head,60,y,W-120,21,DIM,1,DT_CENTER,true);
-    p.Text(m.notice,50,542,W-100,21,PALE,1,DT_CENTER); p.Text(T_KEYS,60,582,W-120,17,DIM,.9f,DT_CENTER); }
+    p.Text(m.notice,50,542+more,W-100,21,PALE,1,DT_CENTER); p.Text(T_KEYS,60,582+more,W-120,17,DIM,.9f,DT_CENTER); }
 static void DrawToast(Canvas& c,const Model& m,float s){ float w; { Canvas k; Painter p(k,s); w=p.Width(m.notice,24)/s+120; } w=(std::min)(w,1000.f); c.Size((int)(w*s),(int)(84*s)); Painter p(c,s); p.Back(.78f,28); p.Text(m.notice,30,23,w-60,24,PALE,1,DT_CENTER); }
 
 // ---- showing it: drawn into the finished frame just before the game shows it -----

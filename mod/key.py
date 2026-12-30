@@ -9,5 +9,5 @@ def each(h, _):
     return True
 u.EnumWindows(each, 0); u.PostMessageA.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 for k in sys.argv[2:]:
-    v = dict(F1=0x70, UP=0x26, DOWN=0x28, ENTER=0x0D, ESC=0x1B)[k.upper()]
+    v = dict(F1=0x70, UP=0x26, DOWN=0x28, LEFT=0x25, RIGHT=0x27, ENTER=0x0D, ESC=0x1B)[k.upper()]
     u.PostMessageA(found[0], 0x100, v, 1); time.sleep(0.1); u.PostMessageA(found[0], 0x101, v, 0xC0000001); time.sleep(0.15)

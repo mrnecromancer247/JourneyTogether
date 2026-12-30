@@ -2,6 +2,8 @@
 #include "party.h"
 #include <string.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <share.h>
 #include <vector>
 #include <deque>
 #include <algorithm>
@@ -31,11 +33,11 @@ static const char* KEY="journeytogether";
 #ifdef JT_TWO                                     // the two-player build (build.bat two); the versions never mix
 static const char* VER="two-2"; static const int LIMIT=2;
 #else
-static const char* VER="6"; static const int LIMIT=4;
+static const char* VER="7"; static const int LIMIT=4;
 #endif
 
 static u64 g_self, g_party, g_peer;               // g_peer: the one member the game itself is linked to
-struct Mate{ u64 id, partner; ULONGLONG heard, odd; bool in; int level=-1; bool still=false, onWay=false; ULONGLONG moved=0; float spot[3]={}; }; static std::vector<Mate> g_members; // the others in the party
+struct Mate{ u64 id, partner; ULONGLONG heard, odd; bool in; int level=-1; bool still=false, onWay=false; ULONGLONG moved=0; float spot[3]={}; int colour=0; u32 ticket=0; }; static std::vector<Mate> g_members; // the others in the party
 static std::deque<std::pair<std::string,u64>> g_news; void party::Say(const char* t,u64 who){ g_news.push_back({t,who}); }
 bool party::TakeNotice(std::string* t,u64* who){ if(g_news.empty()) return false; *t=g_news.front().first; *who=g_news.front().second; g_news.pop_front(); return true; }
 static Mate* Find(u64 id){ for(auto& m:g_members) if(m.id==id) return &m; return 0; }
@@ -61,11 +63,21 @@ static void ToGame(int id,void* p){ auto c=g_cbs; for(auto& x:c) if(x.first==id)
 // we are not connected to is a leftover of an ended call and must not open a session.
 static bool IsDial(const void* d,size_t n){ static const u32 sig[3]={0xfa57edd1,0xe15bac40,0xbabecafe}; return n==20&&!memcmp(d,sig,sizeof sig); }
 
+// ---- robe colours -------------------------------------------------------------
+// Everybody announces a colour and a ticket. Of two with the same colour (not red) the lower ticket keeps it, the other wears red. Tickets are given in the order of
+// choosing, one above the highest seen; 0 is a newcomer, who loses to everybody settled. Both sides compare the same announced numbers, so they always agree.
+static int g_wish, g_colour; static u32 g_ticket; static ULONGLONG g_calm; static char g_colourFile[MAX_PATH];
+static u32 NextTicket(){ u32 t=g_ticket; for(auto& m:g_members) if(m.ticket>t) t=m.ticket; return t+1; }
+static bool Beats(u32 a,u64 ida,u32 b,u64 idb){ if(a==b) return ida<idb; return a&&(!b||a<b); }
+static void ReadWish(){ char* n; GetModuleFileNameA(0,g_colourFile,sizeof g_colourFile); n=strrchr(g_colourFile,'\\'); if(!n){ g_colourFile[0]=0; return; } char no[4]=""; GetEnvironmentVariableA("JT_INSTANCE",no,sizeof no);
+    sprintf_s(n+1,sizeof g_colourFile-(n+1-g_colourFile),"JourneyTogetherSave\\colour%s.txt",no); FILE* f=_fsopen(g_colourFile,"r",_SH_DENYNO); if(!f) return; int c=0; if(fscanf_s(f,"%d",&c)==1&&c>0&&c<party::COLOURS) g_wish=c; fclose(f); Log("[party] robe colour %d",g_wish); }
+static void KeepWish(){ FILE* f=g_colourFile[0]?_fsopen(g_colourFile,"w",_SH_DENYWR):0; if(!f){ Log("[party] the robe colour could not be kept"); return; } fprintf(f,"%d\n",g_wish); fclose(f); }
+
 // ---- control messages between the two mods ----------------------------------
 enum { cState=1, cChat=2, cBye=3 };
 static void CtrlTo(u64 to,u8 type,const void* d=0,int n=0){ std::vector<u8> b(1+n); b[0]=type; if(n) memcpy(&b[1],d,n); Call<bool>(S.net,netSend,to,(const void*)b.data(),(u32)b.size(),2,CTRL); }
 static void Ctrl(u8 type,const void* d=0,int n=0){ if(g_peer) CtrlTo(g_peer,type,d,n); }
-static void SendState(){ u8 b[23]; b[0]=g_in; memcpy(b+1,&g_peer,8); b[9]=(u8)(g_host?-1:g_level); b[10]=g_beside?2:g_still; /* 2: on the way to somebody ourselves */ memcpy(b+11,g_spot,12); for(auto& m:g_members) CtrlTo(m.id,cState,b,23); g_beat=GetTickCount64(); }
+static void SendState(){ u8 b[28]; b[23]=(u8)g_colour; memcpy(b+24,&g_ticket,4); b[0]=g_in; memcpy(b+1,&g_peer,8); b[9]=(u8)(g_host?-1:g_level); b[10]=g_beside?2:g_still; /* 2: on the way to somebody ourselves */ memcpy(b+11,g_spot,12); for(auto& m:g_members) CtrlTo(m.id,cState,b,28); g_beat=GetTickCount64(); }
 static void Announce(){ // tell the game that the friend entered or left its room
     bool both=g_in&&g_peerIn; if(both==g_announced) return; g_announced=both; Log("[room] friend %s (me %d)",both?"entered":"left",g_in); if(!g_in) return;
     LobbyChatUpdate u={ROOM,g_peer,g_peer,(u32)(both?1:2)}; g_events.push_back(MakeEv(506,u)); }
@@ -74,6 +86,14 @@ static void SetPeer(u64 p){ // the game's own link: one partner at a time
     if(p==g_peer) return;
     if(g_peer){ Log("[party] game link with %llu ends",g_peer); if(g_connected) g_hangUp=true; EndCall(true); g_peerIn=false; Announce(); }
     g_peer=p; if(p){ Log("[party] game link goes to %llu",p); if(Mate* m=Find(p)) g_peerIn=m->in; } SendState(); if(p) Announce(); }
+static void PickColour(){
+    bool heard=true; for(auto& m:g_members){ if(!m.heard){ heard=false; continue; }
+        if(g_colour&&m.colour==g_colour&&Beats(m.ticket,m.id,g_ticket,g_self)){ Log("[party] colour %d belongs to %llu (ticket %u, mine %u)",g_colour,m.id,m.ticket,g_ticket); g_colour=0; party::Say("already wears your colour, so you wear red",m.id); SendState(); } }
+    ULONGLONG now=GetTickCount64(); if(g_ticket||!heard){ g_calm=now; return; } if(now-g_calm>2000){ g_ticket=NextTicket(); SendState(); } } // known to everybody: no longer a newcomer
+int party::Wish(){ return g_wish; }
+int party::Colour(u64 who){ if(!g_party) return 0; if(who==g_self) return g_colour; Mate* m=Find(who); return m?m->colour:0; }
+bool party::Free(int c){ if(c) for(auto& m:g_members) if(m.colour==c) return false; return c>=0&&c<COLOURS; }
+bool party::Choose(int c){ if(!Free(c)) return false; if(g_wish!=c){ g_wish=c; KeepWish(); } if(g_party&&g_colour!=c){ g_colour=c; if(g_ticket) g_ticket=NextTicket(); Log("[party] I choose colour %d, ticket %u",c,g_ticket); SendState(); } return true; }
 static void PickPeer(){ // everyone applies the same rule to the same announced facts, so both sides choose each other
     ULONGLONG now=GetTickCount64();
     if(g_peer){ Mate* m=Find(g_peer); if(!m){ SetPeer(0); return; }
@@ -87,7 +107,7 @@ static void RefreshMembers(bool quiet=false){ std::vector<u64> now; int n=g_part
         Log("[party] friend %llu left",id); party::Say("left the party",id); g_members.erase(g_members.begin()+i); if(id==g_peer) SetPeer(0); Call<bool>(S.net,netClose,id); }
     bool added=false; for(u64 id:now) if(!Find(id)&&g_members.size()<LIMIT-1){ Log("[party] friend %llu is here",id); if(!quiet) party::Say("joined the party",id); g_members.push_back({id}); added=true; } if(added) SendState(); }
 static void DropGameLobby(){ if(g_gameLobby){ Call<void>(S.mm,mmLeave,g_gameLobby); g_gameLobby=0; } }
-static void Enter(u64 lobby){ g_party=lobby; g_peerIn=g_announced=false; g_hangUp=true; Log("[party] entered %llx",lobby); RefreshMembers(true); }
+static void Enter(u64 lobby){ g_party=lobby; g_colour=g_wish; g_ticket=0; g_calm=GetTickCount64(); g_peerIn=g_announced=false; g_hangUp=true; Log("[party] entered %llx",lobby); RefreshMembers(true); }
 
 struct Result : CCallbackBase { // our own create/join requests
     int GetCallbackSizeBytes() override { return iCallback==513?sizeof(LobbyCreated):sizeof(LobbyEnter); }
@@ -156,7 +176,7 @@ static bool nState(Proxy* p,u64 id,void* s){ if(g_party&&(id!=g_peer||!g_connect
 // ---- public -----------------------------------------------------------------
 static void *g_mm,*g_net;
 void party::Init(const Backend& b){
-    if(g_ready) return; S=b; Call<u64*>(S.user,2,&g_self);
+    if(g_ready) return; S=b; Call<u64*>(S.user,2,&g_self); ReadWish();
     void** v; g_mm=WrapInterface(S.mm,38,&v);
     v[mmList]=(void*)xList; v[mmAt]=(void*)xAt; v[mmCreate]=(void*)xCreate; v[mmJoin]=(void*)xJoin; v[mmLeave]=(void*)xLeave; v[mmCount]=(void*)xCount; v[mmMember]=(void*)xMember;
     v[mmGetData]=(void*)xGetData; v[mmSetData]=(void*)xSetData; v[mmChat]=(void*)xChat; v[mmChatGet]=(void*)xChatGet; v[mmLimit]=(void*)xLimit; v[mmType]=(void*)xType; v[mmOwner]=(void*)xOwner;
@@ -211,7 +231,7 @@ void party::Pump(){
         u32 n;
         while(Call<bool>(S.net,netAvail,&n,CTRL)){ std::vector<u8> b(n?n:1); u64 from=0; u32 got=0; if(!Call<bool>(S.net,netRead,(void*)b.data(),n,&got,&from,CTRL)) break;
             Mate* m=Find(from); if(!m||!got) continue; if(!m->heard) Log("[party] link to friend %llu is up",from); m->heard=GetTickCount64();
-            if(b[0]==cState&&got>=10){ m->in=b[1]!=0; memcpy(&m->partner,&b[2],8); m->level=got>10&&b[10]<9?b[10]:-1; m->still=got>23&&b[11]==1; m->onWay=got>11&&b[11]==2; if(m->onWay||m->level<0) m->moved=GetTickCount64(); if(m->still){ memcpy(m->spot,&b[12],12); for(float f:m->spot) if(!(f>-1e5f&&f<1e5f)) m->still=false; } if(from==g_peer){ g_peerIn=m->in; Announce(); } }
+            if(b[0]==cState&&got>=10){ m->in=b[1]!=0; memcpy(&m->partner,&b[2],8); m->level=got>10&&b[10]<9?b[10]:-1; m->still=got>23&&b[11]==1; m->onWay=got>11&&b[11]==2; if(m->onWay||m->level<0) m->moved=GetTickCount64(); if(m->still){ memcpy(m->spot,&b[12],12); for(float f:m->spot) if(!(f>-1e5f&&f<1e5f)) m->still=false; } if(got>=29){ m->colour=b[24]<COLOURS?b[24]:0; memcpy(&m->ticket,&b[25],4); } if(from==g_peer){ g_peerIn=m->in; Announce(); } }
             else if(from!=g_peer) continue;
             else if(b[0]==cChat){ if(g_in) AddChat(from,&b[1],got-1); }
             else if(b[0]==cBye&&g_connected){ Log("[party] friend hung up"); EndCall(false); g_hangUp=true; } }
@@ -219,7 +239,7 @@ void party::Pump(){
             if(from!=g_peer) continue; b.resize(got);
             if(!g_connected){ if(!IsDial(b.data(),got)) continue; g_q.clear(); g_events.push_back(MakeEv(1202,g_peer)); }
             g_q.push_back(std::move(b)); }
-        PickPeer(); }
+        PickPeer(); PickColour(); }
     std::vector<Pend> done; for(size_t i=0;i<g_results.size();) if(g_results[i].cb){ done.push_back(g_results[i]); g_results.erase(g_results.begin()+i); } else i++;
     for(auto& p:done) p.cb->Run(p.ev.d,false,p.call);
     if(done.empty()) while(!g_events.empty()){ Ev e=g_events.front(); g_events.pop_front(); ToGame(e.id,e.d); }
