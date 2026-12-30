@@ -12,6 +12,7 @@
 #include <math.h>
 #include <vector>
 #include <map>
+#include <list>
 #include <algorithm>
 #include <d3d11.h>
 #include <d3d10.h>
@@ -280,7 +281,7 @@ static void Update(u8* barn,u8* game){
         Recount(d,*(u32*)(sh+0x28d98),s.recount); Fn<void>(0xa54a0,(void*)d,(void*)game,(void*)dir,(void*)(sh+0x90),(void*)me,(u8)(!q[0x4e]&&!q[0x4d])); POINT("after extra update"); } }
 static void UpdateData(u8* barn,u8* game){ POINT("before data"); Fn<void>(0x118690,barn,game); POINT("after own data"); if(!g_loaded) return;
     for(auto& s:g_s) if(s.shown){ u8* real=P(game,0x1a8); memcpy(g_push,real,0x10); *(u32*)(g_push+0xf10)=0; *(u8**)(game+0x1a8)=g_push; Fn<void>(0xa6350,(void*)s.d,(void*)game,(void*)(s.sh+0x90),(u8)1); *(u8**)(game+0x1a8)=real; MergePush(real); POINT("after extra data"); } }
-static void WearBody(u8* game,u8* d);
+static void WearBody(u8* game,u8* d,int colour); static int ColourOf(u64 who); static bool g_colours;
 // The symbol on the chest: its brightness is softFadeoutRate * (how far the scene lies behind it + depthExtra), cut to 0..1. The game has 1 and 1, which lifts
 // the symbol out of the robe but also shows it through anybody up to a metre in front. Shorter and steeper: as bright on the robe, gone behind a neighbour.
 static const float LIFT=.35f, FADE=1/.3f;
@@ -289,10 +290,12 @@ static void Emblem(u8* d){ for(int at:{0x860,0xf00}){ u8* m=P(d,at); m=m?P(m,0x1
 static bool PatchLift(){ // the game writes 1 for me and its own partner just before drawing
     const u32 at[]={0x1177ca,0x1177fa,0x1178fc,0x11792c}; static const u8 was[6]={0xc7,0,0,0,0x80,0x3f}; for(u32 a:at) if(memcmp(B+a,was,6)){ Log("[multi] unexpected code at %x",a); return true; }
     for(u32 a:at){ DWORD o; VirtualProtect(B+a+2,4,PAGE_EXECUTE_READWRITE,&o); *(float*)(B+a+2)=LIFT; VirtualProtect(B+a+2,4,o,&o); FlushInstructionCache(GetCurrentProcess(),B+a,6); } return true; }
+static void MoveRobe(u8* cloth,u8* d,int q); static bool g_robesMoved;
 static void Render(u8* barn,u8* ctx){
-    POINT("before render"); if(g_loaded&&g_game&&(barn[0xa2]||barn[0xa4])&&barn[REMOTE+0x1479]) WearBody(g_game,barn+REMOTE); Emblem(barn+LOCAL); Emblem(barn+REMOTE); Fn<void>(0x117790,barn,ctx); POINT("after own render"); if(!g_loaded) return;
+    if(g_robesMoved&&g_loaded&&g_game){ u8* cloth=P(g_game,0x108); if((barn[0xa2]||barn[0xa4])&&barn[REMOTE+0x1479]) MoveRobe(cloth,barn+REMOTE,3); for(auto& s:g_s) if(s.shown) MoveRobe(cloth,s.d,(int)(&s-g_s)); } // cloth made anew since the update (after a jump to another place) would show everybody's colours in stripes
+    POINT("before render"); if(g_loaded&&g_game&&(barn[0xa2]||barn[0xa4])&&barn[REMOTE+0x1479]) WearBody(g_game,barn+REMOTE,ColourOf(party::GamePartner())); if(g_colours&&g_loaded&&g_game) WearBody(g_game,barn+LOCAL,ColourOf(party::Self())); Emblem(barn+LOCAL); Emblem(barn+REMOTE); Fn<void>(0x117790,barn,ctx); POINT("after own render"); if(!g_loaded) return;
     for(auto& s:g_s) if(s.shown){ u8* d=s.d; // the remote half of 0x117790
-        if(g_game) WearBody(g_game,d);
+        if(g_game) WearBody(g_game,d,ColourOf(s.who));
         Emblem(d);
         Fn<void>(0x274d70,(void*)(d+0x830)); Fn<void>(0x274d70,(void*)(d+0xed0));
         Fn<void>(0x274d70,(void*)(d+0x1e0)); Fn<void>(0x263aa0,(void*)(d+0x160),*(void**)(ctx+0x18));
@@ -304,14 +307,15 @@ static void Post(u8* barn){ POINT("after extra render"); Fn<void>(0x118df0,barn)
 // version of the robe. Our own textures are four times as wide and have room for four players (0..2 extra players, 3 the game's own
 // partner); u of a robe becomes u/4 + player/16. So the mask holds four whole masks side by side, a colour texture holds four left
 // halves and then four right halves, and the fabric pattern, which uses the same coordinates, is simply repeated four times.
-struct Sheet { ID3D11Texture2D* tex; ID3D11ShaderResourceView* view; u8 obj[0x120], in[0xC0]; }; static Sheet g_sheet[4]; // colours, glow, mask, fabric
+struct Sheet { ID3D11Texture2D* tex; ID3D11ShaderResourceView* view; u8 obj[0x120], in[0xC0]; }; static Sheet g_sheet[4], g_scarf[6]; static bool g_scarfOk; // colours, glow, mask, fabric; of robes and (trial of colours) of scarves, which have two more: colours and glow of the charged part
 struct Ref { void* vt; void *p,*a,*b; u64 f; }; static Ref g_body[4]; // Ninja, NinjaWhite and their glow
 static int g_worn[4]={-1,-1,-1,-1}, g_again[4]; static bool g_sheetsOk;
 static u32 Tier(u8* d){ u32 t=*(u32*)(d+0x70); return t>6?6:t; }
 static u8* TexOf(void* handle){ u8* r=handle?P((u8*)handle,0x10):0; return r?P(r,0xc8):0; }
 static ID3D11Texture2D* D3D(u8* obj){ u8* in=obj?P(obj,0x70):0; return in?*(ID3D11Texture2D**)(in+0x38):0; }
-static bool CopyPart(int k,int q,u8* obj){ // put the textures of one player into our sheet; k==3: repeat the fabric
-    ID3D11Texture2D* src=D3D(obj); if(!src) return false; D3D11_TEXTURE2D_DESC sd; src->GetDesc(&sd); Sheet& s=g_sheet[k]; if(k==3&&s.tex) return true;
+static u8* Tint(u8* obj,int colour); static u8* TintOf(u8* o,int c){ return Tint(o,c); }
+static bool CopyPart(int k,int q,u8* obj,int colour=0,bool scarf=false){ // put the textures of one player into our sheet; k==3: repeat the fabric
+    bool dyed=k<2||k>3; if(dyed&&colour) obj=TintOf(obj,colour); ID3D11Texture2D* src=D3D(obj); if(!src) return false; D3D11_TEXTURE2D_DESC sd; src->GetDesc(&sd); Sheet& s=(scarf?g_scarf:g_sheet)[k]; if(k==3&&s.tex) return true;
     ID3D11Device* dev=0; src->GetDevice(&dev); ID3D11DeviceContext* c=0; dev->GetImmediateContext(&c); bool ok=true; u32 cw=sd.Width;
     if(!s.tex){ ID3D10Multithread* m=0; if(SUCCEEDED(c->QueryInterface(__uuidof(ID3D10Multithread),(void**)&m))){ m->SetMultithreadProtected(TRUE); m->Release(); }
         D3D11_TEXTURE2D_DESC d=sd; d.Width=sd.Width*4; d.Usage=D3D11_USAGE_DEFAULT; d.CPUAccessFlags=0; d.BindFlags=D3D11_BIND_SHADER_RESOURCE; d.MipLevels=1; while(d.MipLevels<sd.MipLevels&&(cw>>d.MipLevels)>1) d.MipLevels++;
@@ -320,35 +324,79 @@ static bool CopyPart(int k,int q,u8* obj){ // put the textures of one player int
         if(ok){ memcpy(s.obj,obj,sizeof s.obj); memcpy(s.in,P(obj,0x70),sizeof s.in); *(void**)(s.in+0x38)=s.tex; *(void**)(s.in+0x40)=s.view; *(void**)(s.obj+0x70)=s.in; }
         Log("[multi] outfit sheet %d: %ux%u, %u levels, format %u, %s",k,d.Width,d.Height,d.MipLevels,(u32)d.Format,ok?"made":"failed"); }
     D3D11_TEXTURE2D_DESC td; if(ok){ s.tex->GetDesc(&td); ok=td.Width==sd.Width*4&&td.Height==sd.Height&&td.Format==sd.Format; if(!ok) Log("[multi] outfit texture of another size: %ux%u",sd.Width,sd.Height); }
-    if(ok) for(u32 m=0;m<td.MipLevels;m++){ u32 h=sd.Height>>m; if(!h) h=1; u32 parts=k<2?2:1, w=(cw>>m)/parts; if(!w) break;
+    if(ok) for(u32 m=0;m<td.MipLevels;m++){ u32 h=sd.Height>>m; if(!h) h=1; u32 parts=(dyed?2:1)*(scarf&&k!=3?2:1), w=(cw>>m)/parts; if(!w) break;
         for(u32 i=0;i<4;i++) if(k==3||i==(u32)q) for(u32 p=0;p<parts;p++){ D3D11_BOX b={p*w,0,0,p*w+w,h,1}; c->CopySubresourceRegion(s.tex,m,(p*4+i)*w,0,0,src,m,&b); } }
     c->Release(); dev->Release(); return ok; }
+// A trial, in test copies only and only with runtime/colours.txt: four lines "hue saturation brightness", for the four players in the order of their Steam ids (the last
+// two are factors). The red of the cloth (hue 14) is turned to the new hue; gold (28 and up), the frozen half (grey), the white robe and the dark face stay as they are.
+struct Colour { float hue,sat,val; }; static Colour g_colour[4]; static int g_mine;
+static void ReadColours(){
+    char n[4]="",dir[MAX_PATH]="",p[MAX_PATH]; GetEnvironmentVariableA("JT_INSTANCE",n,sizeof n); if(!atoi(n)) return; GetEnvironmentVariableA("JT_DIR",dir,sizeof dir); sprintf_s(p,"%s\\colours.txt",dir);
+    FILE* f=_fsopen(p,"r",_SH_DENYNO); if(!f) return; int k=0; while(k<4&&fscanf_s(f,"%f %f %f",&g_colour[k].hue,&g_colour[k].sat,&g_colour[k].val)==3) k++; fclose(f); g_colours=k==4; Log("[multi] robe colours: %d",k); }
+static int ColourOf(u64 who){ if(!g_colours||!party::Active()) return 0; u64 f[3]; int c=party::Friends(f),k=party::Self()<who; for(int i=0;i<c;i++) k+=f[i]<who; return k&3; }
+static float Step(float a,float b,float x){ x=(x-a)/(b-a); x=x<0?0:x>1?1:x; return x*x*(3-2*x); }
+static void Turn(float* c,const Colour& to){ // r g b, 0..1
+    float hi=(std::max)(c[0],(std::max)(c[1],c[2])), lo=(std::min)(c[0],(std::min)(c[1],c[2])), d=hi-lo; if(d<.02f||hi!=c[0]) return;
+    float h=60*(c[1]-c[2])/d, sat=d/hi, w=Step(.35f,.55f,sat)*(1-Step(18,25,h))*Step(.15f,.25f,hi); if(w<=0) return;
+    float H=fmodf(to.hue+h-14+720,360)/60, S=(std::min)(1.f,sat*to.sat), V=(std::min)(1.f,hi*to.val); for(int i=0;i<3;i++){ float k=fmodf((i==0?5.f:i==1?3.f:1.f)+H,6); float x=V-V*S*(std::max)(0.f,(std::min)(1.f,(std::min)(k,4-k))); c[i]+=(x-c[i])*w; } }
+static u16 Turn565(u16 v,const Colour& to){ float c[3]={(v>>11)/31.f,(v>>5&63)/63.f,(v&31)/31.f}; Turn(c,to); return (u16)((int)(c[0]*31+.5f)<<11|(int)(c[1]*63+.5f)<<5|(int)(c[2]*31+.5f)); }
+struct Tinted { ID3D11Texture2D* src; int colour, again; u32 when; Sheet s; }; static std::list<Tinted> g_tinted;
+static u8* Tint(u8* obj,int colour){ // the same texture in another colour, made once and refreshed twice (the first may still have been loading)
+    ID3D11Texture2D* src=D3D(obj); if(!src||!g_colours||!colour) return obj; for(auto& t:g_tinted) if((u8*)t.s.obj==obj) return obj; Tinted* t=0; for(auto& x:g_tinted) if(x.src==src&&x.colour==colour) t=&x; u32 now=*(u32*)(B+0x3c94294);
+    if(t&&(!t->again||now-t->when<60)) return t->s.obj; D3D11_TEXTURE2D_DESC d; src->GetDesc(&d); bool bc1=d.Format>=70&&d.Format<=72, plain=d.Format==87||d.Format==91; if(!bc1&&!plain){ static bool said; if(!said){ said=true; Log("[multi] cannot colour format %u",(u32)d.Format); } return obj; }
+    ID3D11Device* dev=0; src->GetDevice(&dev); ID3D11DeviceContext* c=0; dev->GetImmediateContext(&c); ID3D10Multithread* m=0; if(SUCCEEDED(c->QueryInterface(__uuidof(ID3D10Multithread),(void**)&m))){ m->SetMultithreadProtected(TRUE); m->Release(); }
+    if(!t){ g_tinted.emplace_back(); t=&g_tinted.back(); memset(t,0,sizeof *t); D3D11_TEXTURE2D_DESC n=d; n.Usage=D3D11_USAGE_DEFAULT; n.CPUAccessFlags=0; n.BindFlags=D3D11_BIND_SHADER_RESOURCE; D3D11_SHADER_RESOURCE_VIEW_DESC v; (*(ID3D11ShaderResourceView**)(P(obj,0x70)+0x40))->GetDesc(&v);
+        if(FAILED(dev->CreateTexture2D(&n,0,&t->s.tex))||FAILED(dev->CreateShaderResourceView(t->s.tex,&v,&t->s.view))){ Log("[multi] coloured texture failed"); g_tinted.pop_back(); c->Release(); dev->Release(); return obj; }
+        t->src=src; src->AddRef(); t->colour=colour; t->again=3; memcpy(t->s.obj,obj,sizeof t->s.obj); memcpy(t->s.in,P(obj,0x70),sizeof t->s.in); *(void**)(t->s.in+0x38)=t->s.tex; *(void**)(t->s.in+0x40)=t->s.view; *(void**)(t->s.obj+0x70)=t->s.in;
+        Log("[multi] coloured texture %ux%u, format %u, colour %d",d.Width,d.Height,(u32)d.Format,colour); }
+    t->again--; t->when=now; D3D11_TEXTURE2D_DESC r=d; r.Usage=D3D11_USAGE_STAGING; r.BindFlags=0; r.MiscFlags=0; r.CPUAccessFlags=D3D11_CPU_ACCESS_READ|D3D11_CPU_ACCESS_WRITE; ID3D11Texture2D* st=0;
+    if(SUCCEEDED(dev->CreateTexture2D(&r,0,&st))){ c->CopyResource(st,src); const Colour& to=g_colour[colour];
+        for(u32 l=0;l<d.MipLevels;l++){ D3D11_MAPPED_SUBRESOURCE q; if(FAILED(c->Map(st,l,D3D11_MAP_READ_WRITE,0,&q))) continue; u32 w=(std::max)(1u,d.Width>>l),h=(std::max)(1u,d.Height>>l);
+            if(plain) for(u32 y=0;y<h;y++) for(u32 x=0;x<w;x++){ u8* p=(u8*)q.pData+y*q.RowPitch+x*4; float k[3]={p[2]/255.f,p[1]/255.f,p[0]/255.f}; Turn(k,to); p[2]=(u8)(k[0]*255+.5f); p[1]=(u8)(k[1]*255+.5f); p[0]=(u8)(k[2]*255+.5f); }
+            else for(u32 y=0;y<(h+3)/4;y++) for(u32 x=0;x<(w+3)/4;x++){ u16* p=(u16*)((u8*)q.pData+y*q.RowPitch+x*8); bool four=p[0]>p[1]; u16 a=Turn565(p[0],to),b=Turn565(p[1],to); u32& i=*(u32*)(p+2); // two end colours a block; their order tells how the others are mixed
+                if(four&&a<b){ std::swap(a,b); i^=0x55555555; } else if(four&&a==b) i=0; else if(!four&&a>b){ std::swap(a,b); i^=~(i>>1)&0x55555555; } p[0]=a; p[1]=b; }
+            c->Unmap(st,l); }
+        c->CopyResource(t->s.tex,st); st->Release(); }
+    c->Release(); dev->Release(); return t->s.obj; }
 static void MoveRobe(u8* cloth,u8* d,int q){ // texture coordinates of the robe: cloth barn +0x378080, one pair per point; u runs down the robe, 0..1/4
     u8* g=P(d,0x9b40); if(!g) return; int n=*(int*)(g+0x91b0); if(n>8) n=8;
-    for(int j=0;j<n;j++){ u8* p=P(g,j*32); p=p?P(p,0x10):0; p=p?P(p,0x18):0; if(!p||*(int*)(p+0xc94)!=4) continue; u64 i=(p-cloth-0x80)/0xd00; if(i>=0x300) continue;
+    for(int j=0;j<n;j++){ u8* p=P(g,j*32); p=p?P(p,0x10):0; p=p?P(p,0x18):0; if(!p||(*(int*)(p+0xc94)!=4&&!(g_scarfOk&&*(int*)(p+0xc94)==5))) continue; u64 i=(p-cloth-0x80)/0xd00; if(i>=0x300) continue;
         u8* r=cloth+0x270080+i*0xe0; u32 at=*(u32*)(r+0x44),num=*(u32*)(r+0x54); if(!num||at+num>24576) continue; float* uv=(float*)(cloth+0x378080)+at*2; float a=9,b=-9; for(u32 k=0;k<num;k++){ float u=uv[k*2]; if(u<a) a=u; if(u>b) b=u; }
-        if(b-a>0.1f){ for(u32 k=0;k<num;k++) uv[k*2]=uv[k*2]*0.25f+q/16.f; } // as the game made it
+        if(b-a>0.1f){ // as the game made it
+            // The root of a scarf (v below 1/32) is painted by the shader with one fixed point of the picture, u 0.15625, which in our wide sheet is always player 2's. So the
+            // root is kept out of that range: its points get a place that is plain cloth in both pictures, the empty and the charged one (the thin line at 51 of 512).
+            if(*(int*)(p+0xc94)==5) for(u32 k=0;k<num;k++) if(uv[k*2+1]<.0316f){ if(uv[k*2+1]<.0285f) uv[k*2]=51.5f/512; uv[k*2+1]=.0316f; }
+            for(u32 k=0;k<num;k++) uv[k*2]=uv[k*2]*0.25f+q/16.f; }
         else { int now=(int)((a+b)*8); if(now!=q) for(u32 k=0;k<num;k++) uv[k*2]+=(q-now)/16.f; } } }
 static void Wear(u8* game,u8* d,int q){ // every frame for every other player in sight
-    u8* cloth=P(game,0x108); void* res=P(game,0x28); u32 t=Tier(d); if(g_worn[q]!=(int)t){ g_again[q]=3; }
-    if(g_again[q]>0&&(g_worn[q]!=(int)t||*(u32*)(B+0x3c94294)%60==(u32)q)){ // copied a few times over: the texture may still be loading
+    u8* cloth=P(game,0x108); void* res=P(game,0x28); u32 t=Tier(d); int tint=ColourOf(q==3?party::GamePartner():g_s[q].who), key=(int)t+8*tint; if(g_worn[q]!=key){ g_again[q]=3; }
+    if(g_again[q]>0&&(g_worn[q]!=key||*(u32*)(B+0x3c94294)%60==(u32)q)){ // copied a few times over: the texture may still be loading
         Fn<void>(0x8ab10,(void*)cloth,4,res,((char**)(B+0x5c41f0))[t],((char**)(B+0x5c4230))[t],((char**)(B+0x5c4268))[t]); bool ok=true;
-        for(int k=0;k<3;k++) ok=CopyPart(k,q,TexOf(P(cloth,0x666d70+4*0x630+k*0x28)))&&ok; ok=CopyPart(3,0,TexOf(P(cloth,0x6698c0)))&&ok;
-        if(g_worn[q]!=(int)t) Log("[multi] player %d wears outfit %u",q,t); g_worn[q]=(int)t; g_again[q]--; g_sheetsOk=ok; }
-    if(g_sheetsOk) MoveRobe(cloth,d,q); }
+        for(int k=0;k<3;k++) ok=CopyPart(k,q,TexOf(P(cloth,0x666d70+4*0x630+k*0x28)),tint)&&ok; ok=CopyPart(3,0,TexOf(P(cloth,0x6698c0)))&&ok;
+        if(g_worn[q]!=key) Log("[multi] player %d wears outfit %u, colour %d",q,t,tint); g_worn[q]=key; g_again[q]--; g_sheetsOk=ok;
+        if(g_colours){ // scarves: colours at u plus 0..3 quarters (red, red, frozen, white), mask at 2u plus 0 or 1/2 (signs or none)
+            auto put=[&]{ Fn<void>(0x8ab10,(void*)cloth,5,res,(char*)(B+0x6787c8),(char*)(B+0x6787b0),(char*)(B+0x6787e0)); }; put(); bool fine=true;
+            for(int k=0;k<3;k++) fine=CopyPart(k,q,TexOf(P(cloth,0x666d70+5*0x630+k*0x28)),tint,true)&&fine; fine=CopyPart(3,0,TexOf(P(cloth,0x6698c0)),0,true)&&fine; fine=CopyPart(4,q,TexOf(P(cloth,0x6698e8)),tint,true)&&CopyPart(5,q,TexOf(P(cloth,0x669910)),tint,true)&&fine; g_scarfOk=fine; put(); } }
+    g_robesMoved=g_sheetsOk; if(g_sheetsOk) MoveRobe(cloth,d,q); }
 static void SetRobe(u8* inst,const char* name,void* tex){ // the game gives the drawing element its textures
     u8* k=g_game?P(g_game,0x108):0; u8* robe=k?k+0x666ee8+4*0x630:0;
-    if(inst==robe&&g_sheetsOk) { static const char* names[4]={"textureAtlasA","textureAtlasB","textureMask","textureDetail"}; for(int i=0;i<4;i++) if(!strcmp(name,names[i])) tex=g_sheet[i].obj; } Fn<void>(0x273640,inst,name,tex); }
+    if(inst==robe&&g_sheetsOk) { static const char* names[4]={"textureAtlasA","textureAtlasB","textureMask","textureDetail"}; for(int i=0;i<4;i++) if(!strcmp(name,names[i])) tex=g_sheet[i].obj; }
+    if(k&&inst==k+0x666ee8+5*0x630&&g_scarfOk){ static const char* names[6]={"textureAtlasA","textureAtlasB","textureMask","textureDetail","textureFilledA","textureFilledB"}; for(int i=0;i<6;i++) if(!strcmp(name,names[i])) tex=g_scarf[i].obj; }
+    if(k&&(inst==k+0x666ee8+2*0x630||inst==k+0x666ee8+3*0x630)&&g_mine&&tex&&(!strncmp(name,"textureAtlas",12)||!strncmp(name,"textureFilled",13))) tex=Tint((u8*)tex,g_mine); Fn<void>(0x273640,inst,name,tex); }
 // The robe shader paints everything more than a metre above the owner's feet with sand (dudeCenter.y). Robes of all others share one
 // value, so somebody down in a valley covered the others with sand: keep the highest of this frame. Same for scarves.
 static void SetCenter(u8* inst,const char* name,const float* v){
     u8* k=g_game?P(g_game,0x108):0; float c[4]={v[0],v[1],v[2],v[3]};
     for(int e=0;e<2;e++) if(k&&inst==k+0x666ee8+(4+e)*0x630){ static u32 frame[2]; static float top[2]; u32 now=*(u32*)(B+0x3c94294); if(frame[e]!=now||c[1]>top[e]){ frame[e]=now; top[e]=c[1]; } c[1]=top[e]; }
     Fn<void>(0x273200,inst,name,(const float*)c); }
-static void WearBody(u8* game,u8* d){ // body and hood: red or white
+static void WearBody(u8* game,u8* d,int colour){ // body and hood: red or white
     static const char* names[4]={"Ninja","NinjaWhite","NinjaGlow","NinjaWhiteGlow"}; void* res=P(game,0x28);
     for(int i=0;i<4;i++) if(!g_body[i].vt){ g_body[i].vt=B+0x5cd680; Fn<void>(0x8ee60,res,names[i],(void*)&g_body[i]); }
-    int w=Tier(d)>3; u8 *a=TexOf(g_body[w].p),*b=TexOf(g_body[2+w].p); if(a) Fn<void>(0x273640,(void*)(d+0x1e0),"textureAtlasA",(void*)a); if(b) Fn<void>(0x273640,(void*)(d+0x1e0),"textureAtlasB",(void*)b); }
+    int w=Tier(d)>3; u8 *a=TexOf(g_body[w].p),*b=TexOf(g_body[2+w].p); if(!w&&colour){ if(a) a=Tint(a,colour); if(b) b=Tint(b,colour); } if(a) Fn<void>(0x273640,(void*)(d+0x1e0),"textureAtlasA",(void*)a); if(b) Fn<void>(0x273640,(void*)(d+0x1e0),"textureAtlasB",(void*)b); }
+static void WearOwn(u8* game){ // my own robe and body, and the body of the game's partner
+    if(!g_colours) return; u8 *barn=P(game,0x1e0),*me=barn+LOCAL,*cloth=P(game,0x108); static int was=-1, again; static u8* seen; int c=ColourOf(party::Self()); u32 t=Tier(me); int key=(int)t+8*c; if(key!=was||seen!=cloth){ was=key; seen=cloth; again=3; Log("[multi] my colour %d",c); }
+    g_mine=c; if(again>0&&*(u32*)(B+0x3c94294)%60==0){ again--; Fn<void>(0x8ab10,(void*)cloth,2,(void*)P(game,0x28),((char**)(B+0x5c41f0))[t],((char**)(B+0x5c4230))[t],((char**)(B+0x5c4268))[t]);
+        Fn<void>(0x8ab10,(void*)cloth,3,(void*)P(game,0x28),(char*)(B+0x6787c8),(char*)(B+0x6787b0),(char*)(B+0x6787e0)); } }
 // The object that dresses robes and scarves every frame (material, tint, scarf length and glow) knows two characters only.
 // Without it cloth keeps the values it was created with and looks blank. Every extra player gets a state of its own.
 struct Cape { float len, max; u32 last, mode; u8* fx; u64 handle; }; static Cape g_cape[N];
@@ -360,7 +408,7 @@ static void CapeInit(u8* r,u8* game){
         c.fx[0x94]=0; u8* o=P(c.fx,0x10); if(o) o=P(o,0x10); if(o) o[0x1b7]=c.fx[0xc6]!=0; } }
 static bool Snow(u8* game){ const char* l=(const char*)(game+0x1c02f0); return !strcmp(l,"Level_Mountain")||!strcmp(l,"Level_Summit")||!strcmp(l,"Level_Credits"); }
 static void CapeUpdate(u8* r,u8* game){
-    POINT("before cape"); Fn<void>(0x2177c0,r,game); POINT("after own cape"); if(!g_loaded) return; u8* barn=P(game,0x1e0); u8* own=barn+REMOTE; float dt=*(float*)(P(game,0x68)+0x10);
+    POINT("before cape"); Fn<void>(0x2177c0,r,game); POINT("after own cape"); if(!g_loaded) return; WearOwn(game); u8* barn=P(game,0x1e0); u8* own=barn+REMOTE; float dt=*(float*)(P(game,0x68)+0x10);
     bool theirs=(barn[0xa2]||barn[0xa4])&&!own[0x201c]&&*(int*)(barn+0x64)==*(int*)(barn+0x14); bool first=!theirs;
     if(theirs) Wear(game,own,3);
     for(auto& s:g_s){ Cape& c=g_cape[&s-g_s]; if(!c.fx) continue; u8* d=s.d;
@@ -984,10 +1032,10 @@ static void MenuUpdate(u8* menu,u8* game){
 static char* AwardText(const char* form,const char* what,const char* state){
     Log("[multi] achievement %d given",(int)((what-(char*)(B+0x3763f50))/0x198)); char* t=Fn<char*>(0x2e3090,form,what,state); if(t&&strlen(t)>127){ int n=127; while(n&&((u8)t[n]&0xC0)==0x80) n--; t[n]=0; Log("[multi] long achievement text cut"); } return t; }
 bool multi::Install(){
-    B=(u8*)GetModuleHandleA(0); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()||!PatchGrid()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
+    B=(u8*)GetModuleHandleA(0); ReadColours(); if(!RaiseLimits()) return false; if(!GrowObjects()) return false; if(!DelayBanks()||!PatchGrid()) return false; RaiseCaps(); RaiseCloth(); RaiseLua(); const u8 own[]={0x44,0x0F,0xB6,0x82,0xA2,0,0,0}; const u8 trig[]={0x48,0x83,0xEC,0x48,0x33,0xC0,0x48,0x89,0x44,0x24,0x20};
     return Redirect(0x2ba28a,0x2e3090,(void*)AwardText)&&Redirect(0x161f9f,0x26eaa0,(void*)NameText)&&Virtual(0x219150,(void*)Meditate)&&Virtual(0x189b00,(void*)Trophy)&&Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
-      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x13fba4,0x13fbb0,(void*)CryOut)&&Redirect(0x19f8d1,0x1a0090,(void*)Fish)&&Redirect(0x1a8203,0x10ba80,(void*)FishSay)&&Redirect(0x1a84a8,0x10ba80,(void*)FishSay)&&Redirect(0x1a87c8,0x10ba80,(void*)FishSay)&&Redirect(0x1a8a09,0x10ba80,(void*)FishSay)&&Redirect(0x1a8d74,0x10ba80,(void*)FishSay)&&Redirect(0x1a8f34,0x10ba80,(void*)FishSay)&&Redirect(0x1a90d2,0x10ba80,(void*)FishSay)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
+      Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a81e,0x273640,(void*)SetRobe)&&Redirect(0x8a84b,0x273640,(void*)SetRobe)&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x13fba4,0x13fbb0,(void*)CryOut)&&Redirect(0x19f8d1,0x1a0090,(void*)Fish)&&Redirect(0x1a8203,0x10ba80,(void*)FishSay)&&Redirect(0x1a84a8,0x10ba80,(void*)FishSay)&&Redirect(0x1a87c8,0x10ba80,(void*)FishSay)&&Redirect(0x1a8a09,0x10ba80,(void*)FishSay)&&Redirect(0x1a8d74,0x10ba80,(void*)FishSay)&&Redirect(0x1a8f34,0x10ba80,(void*)FishSay)&&Redirect(0x1a90d2,0x10ba80,(void*)FishSay)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
       Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
       Virtual(0x163a60,(void*)ForOthers<0x163a60>)&&Virtual(0x163740,(void*)ForOthers<0x163740>)&&Virtual(0x1647a0,(void*)Surf)&&Virtual(0x17d770,(void*)Settings)&&Redirect(0x14a94b,0x25c380,(void*)Strand)&&
       Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x167d30,(void*)ClothColour)&&Virtual(0x171100,(void*)Fade<0x171100>)&&Virtual(0x17cb40,(void*)Fade<0x17cb40>)&&Virtual(0x1b5920,(void*)Kiss<0x1b5920>)&&Virtual(0x1b5cd0,(void*)Kiss<0x1b5cd0>)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
