@@ -89,12 +89,19 @@ Everything below was checked with test copies of the game on one computer (four,
 
 - Worked: accepting an invite, the link, going to the friend's level and beside them, choosing colours. No crash in either log.
 - Fixed in 0.8.5: friends in one party in the title menu, one begins a new journey: everybody begins it, with the opening film. Before, the guest got "Companions Met Along The Way" instead. Seen with two and four copies (`mod/tests/joinfirst.sh menu 2|4`).
-- Fixed in 0.8.5: the list and the night it is shown in belong after the credits only; the first level loaded any other way is in daylight, without the list. Checked: joining during the film (the friend gets the film from its start, `joinfirst.sh film`); joining a friend who has walked off (beside them at once, no film, no list; `joinfirst.sh hand`). Until the host is 2 m from the start, whoever comes gets the film; the credits loaded by script and then the first level: the list comes, with all names. NOT checked: after credits really walked to.
+- Fixed in 0.8.5: the list and the night it is shown in belong after the credits only; the first level loaded any other way is in daylight, without the list. Checked: joining during the film (the friend gets the film from its start, `joinfirst.sh film`); joining a friend who has walked off (beside them at once, no film, no list; `joinfirst.sh hand`). Until the host is 2 m from the start, whoever comes gets the film; the credits loaded by script and then the first level: the list comes, with all names. (After credits really walked to it did not come: see the second session.)
 - Fixed in 0.8.5: travellers led into one point in the first level's scenes. Checked with four on the first dune, at the first symbol (`mod/tests/ledge.sh`) and at the altar (`mod/tests/altarfirst.sh`). Once one of three copies got no title scene when put on the dune by script; not seen when walking up.
 - Fixed in 0.8.5: after the vision of the first level all sat in one point; and on every level the others appeared only when the controls came back, 9 s after the altar was in view. Now they are shown again as soon as the game puts everybody back to the altar, while the screen is still covered. Seen with four at all six altars, everybody in a place of their own (`mod/tests/visionback.sh <level>`, `backshots.sh`).
 - Fixed in 0.8.5: while sitting, a few points of a robe jumped up to 11 cm every frame; now 2 to 4 mm, as in the plain game (`mod/tests/robemenu.sh`).
 - Open: the user saw the robe jerk while WALKING. Not reproduced: `mod/tests/stride.py` shows one's own robe as even as in the plain game, the friend's slightly less. Not measured: full screen at 1080p.
 - On the first level the game itself never makes a pair, so there the mod draws the friend. That is normal.
+
+### Second session in real Steam (2026-12-30 evening, three players, 0.8.5 beta)
+
+- The whole game with three, about 1 h 40 min, first level to credits: no crash and no lost link in the three logs, all six visions fine, everybody shown again right after each.
+- Fault of 0.8.5: no "Companions Met Along The Way" after the credits. Two more scenes (levels 10 and 11) lie between the credits (8) and the first level, and the mod forgot there that the credits had been. The scene with the list also hands out the achievements kept for the end (7, 8, 9: they live in memory only), so all three players lost those. Fixed in 0.8.6. Checked with four, credits played to the end without a skip: list with all names, 7, 8 and 9 given in all four copies.
+- After the credits the menu has only "Begin". The end can be repeated from there: begin together, walk to the first altar, through the door to the Mountain, to the end. Checked with three up to the last light: achievements 7 and 9 are earned that way too (no clock was changed).
+- Fixed in 0.8.6: on the bridge in the credits, and in the two scenes after, everybody stood in one point and glowed. Now a row along the bridge, 1 m apart with four. Its piece is only 3.4 by 1.9 m, across it the outer two fell off. Checked with four: nobody touches anybody in all three scenes (`mod/tests/creditwatch.py`).
 
 ## Known small things
 

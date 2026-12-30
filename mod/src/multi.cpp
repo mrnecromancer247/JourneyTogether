@@ -549,8 +549,9 @@ static bool Mountain(u8* game){ return !strcmp((const char*)(game+0x1c02f0),"Lev
 static float* Where(u64 who); static float Flat(const float* a,const float* b);
 static u8* Seat(u8* t,float* pos,bool pair,bool host){
     if(g_loaded&&t[0xc1]&&P(t,0x98)&&!P(t,0xa0)){ // the first level is meant for one: one place for everybody at its altar and in its scenes (the title at the first symbol). A row beside it, ordered by id
-        bool altar=AtAltar(t); u64 f[3]; int c=party::Friends(f),rank=0,here=0; u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); for(int i=0;i<c;i++){ rank+=f[i]<party::Self(); float* he=Where(f[i]); here+=he&&Flat(he,(float*)(own+0x10))<60; } if(!c||(!altar&&(strcmp((const char*)(g_game+0x1c02f0),"Level_Graveyard")||(g_visionAt?GetTickCount64()-g_visionAt<15000:!here)))) return own; /* the vision begins with everybody alone, in the middle of the picture; 24 s later, behind the picture of the mountain, all are put back to the altar: there each needs a place again. The other levels have two places for that, and single ones only for the pictures inside a vision */
-        __declspec(align(16)) static u8 row[0x80]; memcpy(row,own,0x80); float* p=(float*)(row+0x10),*q=(float*)(row+0x20),side=(rank-c*.5f)*(c>1||!altar?ROOM:.68f);
+        bool altar=AtAltar(t),end=*(int*)(P(g_game,0x1e0)+0x14)>=8; /* the three scenes of the credits have one place each: all stood in one point there and warmed each other (the user, 2026-12-31) */ u64 f[3]; int c=party::Friends(f),rank=0,here=0; u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); for(int i=0;i<c;i++){ rank+=f[i]<party::Self(); float* he=Where(f[i]); here+=he&&Flat(he,(float*)(own+0x10))<60; } if(!c||(!altar&&!end&&(strcmp((const char*)(g_game+0x1c02f0),"Level_Graveyard")||(g_visionAt?GetTickCount64()-g_visionAt<15000:!here)))) return own; /* the vision begins with everybody alone, in the middle of the picture; 24 s later, behind the picture of the mountain, all are put back to the altar: there each needs a place again. The other levels have two places for that, and single ones only for the pictures inside a vision */
+        __declspec(align(16)) static u8 row[0x80]; memcpy(row,own,0x80); float* p=(float*)(row+0x10),*q=(float*)(row+0x20),side=end?0:(rank-c*.5f)*(c>1||!altar?ROOM:.68f);
+        if(end){ if(fabsf(p[0]-369.06f)<1&&fabsf(p[2]-776.81f)<1){ p[0]+=1; p[2]+=.3f; } p[0]+=(rank-c*.5f)*(c>2?1.f:1.2f); } /* a row along the bridge (the user). Its piece there is 3.4 by 1.9 m, from x 368.4 to 371.7, and the mark is near its end */
         p[0]+=side*(1-2*(q[1]*q[1]+q[2]*q[2])); p[2]+=side*2*(q[0]*q[2]-q[3]*q[1]); if(altar) g_seated=GetTickCount64(); else PutBack(); Log("[multi] %s place %d of %d: %.1f %.1f %.1f",altar?"altar":"scene",rank+1,c+1,p[0],p[1],p[2]); return row; }
     u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!g_loaded||!P(t,0xa0)||!P(t,0x98)) return own;
     if(t[0xc1]) g_seated=GetTickCount64(); bool local=t[0xc1]!=0; if(local) PutBack(); u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate,f[3]; int c=party::Friends(f),rank=party::Self()<who; bool known=local&&!Linked(barn,mate);
@@ -1074,6 +1075,7 @@ static void KeepFound(u8* game){
     if(known){ for(int i=0;i<14;i++) if(has[i]&~had[i]) found=now; if(long_>scarf&&scarf>=0) found=now; } known=true; memcpy(had,has,sizeof had); scarf=long_;
     if(found&&now-found>2500&&*(int*)(P(game,0x50)+0x200bc)==1){ found=0; Log("[save] a symbol or mural was found: saving"); Fn<void>(0xd7c00,game); } }
 // The first level, when loaded, asks where the player comes from (EventFromXmb, 0x21bda0; menu +0xe8 and +0xec): the title when the game was just started, otherwise the list "Companions Met Along The Way".
+// The same scene hands out the achievements kept for the end (7, 8, 9), which live in memory only: without it they are lost (0.8.5, the user, real Steam, 2026-12-31).
 // The list belongs after the credits only: it came up when joining a friend, as if the journey were over (the user, real Steam, 2026-12-30). Without it one simply stands on the first dune.
 static bool g_credits; static void FromTitle(u8* e){ u8* m=P(e,0x48); if(*(int*)(m+0xe8)!=1&&*(int*)(m+0xec)!=1&&!g_credits){ e[0xa]=0; u8 *day=P(e,0x50),*night=P(e,0x58);
         // The level is loaded as after the credits: night, dawn comes with the list. Daylight and scenery as at the title, without its menu and black screen; the opening films wait for "New Journey" and must not.
@@ -1083,13 +1085,13 @@ static bool g_credits; static void FromTitle(u8* e){ u8* m=P(e,0x48); if(*(int*)
 static void MenuUpdate(u8* menu,u8* game){
     static ULONGLONG calm,asked; static int to=-1; ULONGLONG now=GetTickCount64(); int level=*(int*)(P(game,0x1e0)+0x14);
     // "Continue" says the journey has begun while the menu's own level is still there, so a level counts only after two quiet seconds.
-    static int was=-1; static u8 begun; if(g_loaded&&level!=was&&level>0) g_credits=level==8; if(!g_loaded||level!=was||begun!=menu[0x21]||game[0x1c0330]) calm=now; was=level; begun=menu[0x21]; // 0x1c0330: name of the level waiting to be loaded
+    static int was=-1; static u8 begun; if(g_loaded&&level!=was&&level>0) g_credits=level>=8; /* after the credits (8) come two more scenes, 10 and 11, before the first level */ if(!g_loaded||level!=was||begun!=menu[0x21]||game[0x1c0330]) calm=now; was=level; begun=menu[0x21]; // 0x1c0330: name of the level waiting to be loaded
     party::SetLevel(menu[0x21]&&now-calm>2000?level:-1); g_playing=menu[0x21]!=0; if(g_loaded) Follow(game); KeepFound(game); if(g_loaded) Met(game);
     if(g_loaded) Beside(game,now,now-calm); int want=party::PullTo(); if(want>=0&&now-calm>2000&&!(to==want&&now-asked<30000)){ // not while a level is loading, and once per target
         { to=want; asked=now; bool title=!menu[0x21]; char n[32]; sprintf_s(n,"Level_%s",names[want]); Log("[multi] going to %s%s",n,title?" from the title menu":""); party::Say("Joining session");
             // The friend has begun a new journey while we were in the title menu: begin it with them, with the opening film. This is what "New Journey" does (0x21aede), the level is loaded already.
             if(title&&want==0&&level==0&&party::HostAtOpening()){ Log("[multi] beginning the journey with the friend"); Fn<void>(0x21a710,game); menu[0x3c]=menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0x21aa70,menu,game); return; }
-            g_credits=false; if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
+            if(level<8) g_credits=false; if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
     if(want<0) to=-1; Fn<void>(0x21aa70,menu,game); }
 // Unlocking an achievement, the game copies "<description> ==> new" into 128 bytes on the stack without looking at the length. The Russian text
 // of number 9 has 177 bytes, and the game crashed when a new journey began. Cut it, not inside a letter.
