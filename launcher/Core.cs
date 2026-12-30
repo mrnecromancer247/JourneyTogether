@@ -68,10 +68,6 @@ static class Core {
             if (!File.Exists(Orig)) throw new Fault(T.S("noOrig"));
             if (!File.Exists(Pad) || Hash(Pad) != Hash(Mod)) { Put(Mod, Pad); Log("mod file renewed"); }
         } catch (Fault) { throw; } catch (Exception e) { Log("install failed: " + Why(e)); throw new Fault(T.S("installFail") + "\n" + Why(e)); } }
-    public static bool Installed { get { try { return File.Exists(Pad) && File.Exists(Orig) && IsMod(Pad); } catch { return false; } } }
-    public static void Remove() {
-        if (GameRuns) throw new Fault(T.S("running")); if (!Installed) return;
-        try { Put(Orig, Pad); Try(() => File.Delete(Orig)); Log("mod removed"); } catch (Exception e) { throw new Fault(T.S("installFail") + "\n" + Why(e)); } }
 
     // ---- start -----------------------------------------------------------------------------
     // The mod wakes up only when the file "start" is fresh, so it is touched until the game runs (Steam may first have to start, log in or update).

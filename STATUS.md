@@ -50,7 +50,7 @@ Everything below was checked with test copies of the game on one computer (four,
 
 ### Launcher (2026-12-30)
 
-`launcher/check.py` runs it against a made-up game folder, Steam folder and GitHub. It covers: putting the mod in and taking it out, Steam restoring its own file, the copy of the ordinary save, the mod sleeping when the game is started from Steam and waking for the launcher or an invite, updating, damaged and incomplete updates, no connection, a mod file removed by an antivirus.
+`launcher/check.py` runs it against a made-up game folder, Steam folder and GitHub. It covers: putting the mod in, Steam restoring its own file, the copy of the ordinary save, the mod sleeping when the game is started from Steam and waking for the launcher or an invite, updating, damaged and incomplete updates, no connection, a mod file removed by an antivirus.
 
 - The launcher, the instructions and everything on GitHub are in English only (the user's decision).
 - Versions: 0.8.3 beta first, then 1.0.0 and on. A release is tagged like `v0.8.3-beta` with `JourneyTogether.zip` attached. It must not be marked as a pre-release on GitHub: the launcher asks for the latest full release and would not see it.

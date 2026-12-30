@@ -42,7 +42,7 @@ class MainWindow : Window {
         state.Foreground = Dark; state.FontWeight = FontWeights.SemiBold; state.TextAlignment = TextAlignment.Center; state.Margin = new Thickness(0, 0, 0, 8); low.Children.Add(state);
         open = Push(T.S("openGame"), 14, new Thickness(16, 5, 16, 6), C("#FFE9BE"), C("#FFFFFF")); open.HorizontalAlignment = HorizontalAlignment.Center; open.Margin = new Thickness(0, 0, 0, 10); open.Visibility = Visibility.Collapsed; low.Children.Add(open);
         go = Push("Launch JourneyTogether", 21, new Thickness(0, 12, 0, 14), C("#FFF6E3"), C("#FFFFFF")); go.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 3, Opacity = .35, Color = K("#5A2410") }; go.Click += (s, e) => Launch(); low.Children.Add(go);
-        var links = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 14, 0, 0) }; links.Children.Add(Link(T.S("saves"), () => Folder(Core.Saves))); links.Children.Add(Link(T.S("logs"), () => Folder(Core.Logs))); links.Children.Add(Link("GitHub", () => Process.Start("https://github.com/" + Core.Repo))); links.Children.Add(Link(T.S("remove"), Remove)); low.Children.Add(links);
+        var links = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(2, 14, 0, 0) }; links.Children.Add(Link(T.S("saves"), () => Folder(Core.Saves))); links.Children.Add(Link(T.S("logs"), () => Folder(Core.Logs))); links.Children.Add(Link("GitHub", () => Process.Start("https://github.com/" + Core.Repo))); low.Children.Add(links);
         g.Children.Add(low); Content = g; Loaded += (s, e) => Begin(); }
 
     void Folder(string d) { try { Directory.CreateDirectory(d); Process.Start("explorer.exe", "\"" + d + "\""); } catch (Exception e) { Fail(e); } }
@@ -68,14 +68,11 @@ class MainWindow : Window {
         if (busy) return; Busy(true); state.Text = "";
         try { await Task.Run(() => Core.Update(found, Say)); One.Free(); Process.Start(Core.Exe); Application.Current.Shutdown(); return; } catch (Exception e) { Fail(e); }
         Busy(false); }
-    void Remove() {
-        if (busy) return; if (!Core.Installed) { state.Text = T.S("removed"); return; } if (state.Text != T.S("removeAsk")) { state.Text = T.S("removeAsk"); return; } // asked first, done at the second click
-        try { Core.Remove(); state.Text = T.S("removed"); } catch (Exception e) { Fail(e); } }
 
 #if TEST
     // JTL_DO: update or launch; JTL_SHOT: picture of the window, then the end
     async void Auto() {
-        var d = Environment.GetEnvironmentVariable("JTL_DO"); if (d == "update" && upd.Visibility == Visibility.Visible) { Update(); await Task.Delay(1500); } if (d == "launch") { Launch(); await Task.Delay(1000); while (busy) await Task.Delay(200); } if (d == "remove") Core.Remove();
+        var d = Environment.GetEnvironmentVariable("JTL_DO"); if (d == "update" && upd.Visibility == Visibility.Visible) { Update(); await Task.Delay(1500); } if (d == "launch") { Launch(); await Task.Delay(1000); while (busy) await Task.Delay(200); }
         await Task.Delay(400); var f = Environment.GetEnvironmentVariable("JTL_SHOT"); if (f == null) return; var v = (FrameworkElement)Content; var r = new RenderTargetBitmap((int)v.ActualWidth, (int)v.ActualHeight, 96, 96, PixelFormats.Pbgra32); r.Render(v); var p = new PngBitmapEncoder(); p.Frames.Add(BitmapFrame.Create(r)); using (var o = File.Create(f)) p.Save(o);
         File.WriteAllText(f + ".txt", news.Text + " | " + save.Text + " | " + state.Text + " | go " + go.IsEnabled); Application.Current.Shutdown(); }
 #endif

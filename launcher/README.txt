@@ -37,5 +37,9 @@ IF SOMETHING GOES WRONG
 Send JourneyTogether\logs\JourneyTogether.log from every player.
 
 REMOVE
-Click "Remove the mod" in the launcher. Then JourneyTogether.exe and the
-JourneyTogether folder can be deleted, together with the mod's save.
+There is no need to remove the mod to play the ordinary game: start it from
+Steam. To remove it completely:
+1. Delete JourneyTogether.exe and the JourneyTogether folder (the mod's save is
+   in it) and libScePad_orig.dll.
+2. In Steam: Journey -> Properties -> Installed Files -> Verify integrity of game
+   files. Steam puts the game's own libScePad.dll back.
