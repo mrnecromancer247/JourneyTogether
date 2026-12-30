@@ -85,6 +85,17 @@ Everything below was checked with test copies of the game on one computer (four,
 - [ ] The ordinary `SAVE.BIN` and the cloud do not change: compare before and after a game with the mod, first with one person
 - [ ] Walking through whole levels: separate places were checked, travellers were moved there
 
+### First session in real Steam (2026-12-30, two players, 0.8.4 beta)
+
+- Worked: accepting an invite, the link, going to the friend's level and beside them, choosing colours. No crash in either log.
+- Fixed in 0.8.5: friends in one party in the title menu, one begins a new journey: everybody begins it, with the opening film. Before, the guest got "Companions Met Along The Way" instead. Seen with two and four copies (`mod/tests/joinfirst.sh menu 2|4`).
+- Fixed in 0.8.5: the list and the night it is shown in belong after the credits only; the first level loaded any other way is in daylight, without the list. Checked: joining during the film (the friend gets the film from its start, `joinfirst.sh film`); joining a friend who has walked off (beside them at once, no film, no list; `joinfirst.sh hand`). Until the host is 2 m from the start, whoever comes gets the film; the credits loaded by script and then the first level: the list comes, with all names. NOT checked: after credits really walked to.
+- Fixed in 0.8.5: travellers led into one point in the first level's scenes. Checked with four on the first dune, at the first symbol (`mod/tests/ledge.sh`) and at the altar (`mod/tests/altarfirst.sh`). Once one of three copies got no title scene when put on the dune by script; not seen when walking up.
+- Fixed in 0.8.5: after the vision of the first level all sat in one point; and on every level the others appeared only when the controls came back, 9 s after the altar was in view. Now they are shown again as soon as the game puts everybody back to the altar, while the screen is still covered. Seen with four at all six altars, everybody in a place of their own (`mod/tests/visionback.sh <level>`, `backshots.sh`).
+- Fixed in 0.8.5: while sitting, a few points of a robe jumped up to 11 cm every frame; now 2 to 4 mm, as in the plain game (`mod/tests/robemenu.sh`).
+- Open: the user saw the robe jerk while WALKING. Not reproduced: `mod/tests/stride.py` shows one's own robe as even as in the plain game, the friend's slightly less. Not measured: full screen at 1080p.
+- On the first level the game itself never makes a pair, so there the mod draws the friend. That is normal.
+
 ## Known small things
 
 - At the very edge of a song (6 to 7 m from the singer) a friend's robe lights up on one screen and hardly on another: each copy computes the glow from its own distances. The songs reach everybody (`mod/tests/songreach.py`, 2026-12-30: 912 of 912, standing, moving and on a bad network). Probably also the reason for 2 of 30 `net.py` measurements that missed 3 of 12 glows; distances were not recorded there. Not to be fixed, harmless.
@@ -106,7 +117,7 @@ Everything below was checked with test copies of the game on one computer (four,
 - **Done 12-28: small scarves freed by singing** work for everybody, even when the others are far away. Checked in the Canyon: all four cages, in all four copies.
 - **Done 12-28: frozen scarves on the Mountain.** A strip thawed by a quarter thaws completely for everybody, even when the others are far away. Checked with one scarf at the start of the Mountain (`thawtest.py`).
 - **Done 12-28: the screen at a level change** fades for everybody as for the first one: to white or to black, depending on the level. Checked: Canyon to Cave, Temple to Mountain, Mountain to Summit (the last two started by a script). Graveyard to Barrens, Barrens to Desert, Desert to Canyon and Cave to Temple were not measured.
-- **Done 12-28: in the vision at an altar everybody sees only themselves.** The others disappear while the screen is white and return when the vision is over. Checked with four at all six altars; a script brought the travellers to the altar.
+- **Done 12-28: in the vision at an altar everybody sees only themselves.** The others disappear while the screen is white and return before the altar is in view again (since 0.8.5). Checked with four at all six altars; a script brought the travellers to the altar.
 - **Done 12-28: achievements.** Checked with copies that the game decides to give them (copies send nothing to Steam):
   - no. 10 (sit together): only the game's own partner counted before, now any of the four;
   - no. 11 (ten different companions): everybody you have seen counts, not only the partner;

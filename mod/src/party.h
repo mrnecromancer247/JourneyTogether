@@ -20,6 +20,7 @@ void Invite();                         // create the party if needed, then open 
 void Join(uint64_t lobby, uint64_t host=0); void Leave(); // host: who invited; 0 = the owner of the party
 void SetLevel(int level);              // the level this player walks in, -1 in the title menu or while loading
 int PullTo();                          // the level this player must go to after accepting an invite, -1 = stay
+bool HostAtOpening();                  // the friend to go to has just begun a journey and has not walked yet
 
 void SetSpot(const float* p);          // a safe place beside this player while they are on the ground, or 0
 bool SpotOfHost(float* p); uint64_t HostToReach(); void AtHost(); // after an invite: where to appear once on the host's level; AtHost: done

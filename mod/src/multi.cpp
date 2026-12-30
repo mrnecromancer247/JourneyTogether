@@ -264,9 +264,13 @@ static void UpdateLocal(u8* me,u8* game,void* dir,void* cam,u8* other,u8 f){ // 
 // at the very end is different: there the partner is only led behind the camera, and the others stay visible.
 // Everybody is alone in a vision (the user's wish; the Canyon showed all four in one heap). From the moment all sit, as soon as the screen is covered,
 // until the altar gives the controls back, the game's own partner is taken over as well (+0xa3, what HijackRemotePlayer sets) and put far below.
-static ULONGLONG g_visionAt, g_covered; static bool g_alone; static bool Bound(u8* game);
+// The game puts everybody back to the altar long before that, behind a picture that covers the screen (g_back). From then on the others are
+// shown again: they must be there when the altar comes into view, not appear one by one once the controls are given back.
+static ULONGLONG g_visionAt, g_covered, g_back; static bool g_alone; static bool Bound(u8* game);
+static void PutBack(){ if(!g_visionAt||g_back||!g_alone||GetTickCount64()-g_visionAt<15000) return; g_back=GetTickCount64(); Log("[multi] back at the altar, %llu ms after the vision began: the others are shown again",g_back-g_visionAt); }
 static void Vision(u8* barn,u8* game){
-    if(!g_visionAt) return; static bool held; ULONGLONG now=GetTickCount64(),t=now-g_visionAt; bool bound=Bound(game); if(t<100) held=false; held|=bound; if(!party::Active()||t>240000||(t>5000&&!bound&&(held||t>20000))){ g_visionDone=GetTickCount64(); Log("[multi] the vision is over after %llu ms",t); g_visionAt=0; g_alone=false; return; }
+    if(!g_visionAt) return; static bool held; ULONGLONG now=GetTickCount64(),t=now-g_visionAt; bool bound=Bound(game); if(t<100) held=false; held|=bound; if(!party::Active()||t>240000||(t>5000&&!bound&&(held||t>20000))){ g_visionDone=GetTickCount64(); Log("[multi] the vision is over after %llu ms",t); g_visionAt=g_back=0; g_alone=false; return; }
+    if(g_back){ g_alone=now-g_back<500; if(!g_alone){ barn[0xa3]=0; return; } } // half a second: the others are put back at their own moment
     if(!g_alone&&((g_covered>=g_visionAt&&now>=g_covered)||t>30000)){ g_alone=true; Log("[multi] alone in the vision, %llu ms after it began",t); }
     if(!g_alone||!party::GameConnected()||!(barn[0xa2]||barn[0xa4])) return; barn[0xa3]=1; if(!barn[0xa4]) return; u8* d=barn+REMOTE; float to[4]; memcpy(to,barn+0xc0,16); to[1]-=300; for(int at:{0x10,0x90,0x1bf0}) memcpy(d+at,to,16); memset(d+0x20,0,16); memset(d+0x1c00,0,16); }
 static bool Hidden(u8* barn,u8* game,Slot& s){
@@ -435,6 +439,23 @@ static void CapeInit(u8* r,u8* game){
         c.fx=Fn<u8*>(0xc4d10,(void*)P(game,0x140),(void*)P(game,0xb0),"CapeGrow"); if(!c.fx){ c.fx=P(r,0x48); Log("[multi] no own scarf effect for slot %d",(int)(&s-g_s)); }
         c.fx[0x94]=0; u8* o=P(c.fx,0x10); if(o) o=P(o,0x10); if(o) o[0x1b7]=c.fx[0xc6]!=0; } }
 static bool Snow(u8* game){ const char* l=(const char*)(game+0x1c02f0); return !strcmp(l,"Level_Mountain")||!strcmp(l,"Level_Summit")||!strcmp(l,"Level_Credits"); }
+// Where the cloth is caught between two balls of the body (sitting on the ground: legs), a few of its points jump 2 to 10 cm to and fro every frame, for as long as the pose lasts: each ball pushes them
+// to the other one. Such a point (the same way back 6 frames running) is held for a second and a half at the mean of its two places. tests/jitter.py, tests/robemenu.sh.
+struct Tangle { void* piece; std::vector<float> was[2]; std::vector<u8> run,hold; bool told; }; static Tangle g_tangle[N+2];
+static void Untangle(u8* game,u8* d,Tangle& t,const char* who){
+    u8 *cloth=P(game,0x108),*g=P(d,0x9b40),*piece=0; if(!cloth||!g){ t.piece=0; return; } int n=*(int*)(g+0x91b0); u32 at=0,num=0;
+    for(int j=0;j<n&&j<8;j++){ u8* p=P(g,j*32); p=p?P(p,0x10):0; p=p?P(p,0x18):0; if(!p||(*(int*)(p+0xc94)!=4&&*(int*)(p+0xc94)!=2)) continue; u64 i=(p-cloth-0x80)/0xd00; if(i>=0x300) continue;
+        u8* r=cloth+0x270080+i*0xe0; if(*(u32*)(r+0x54)>num){ piece=p; at=*(u32*)(r+0x44); num=*(u32*)(r+0x54); } }
+    if(!piece||at+num>24576){ t.piece=0; return; } float *q=(float*)(cloth+0x2a0080)+at*4,*prev=(float*)(cloth+0x300080)+at*4,*o=(float*)(d+0x10); std::vector<float> now(num*3); for(u32 i=0;i<num;i++) for(int k=0;k<3;k++) now[i*3+k]=q[i*4+k]-o[k];
+    if(t.piece!=piece||t.run.size()!=num){ t.piece=piece; t.told=false; t.run.assign(num,0); t.hold.assign(num,0); t.was[0]=t.was[1]=now; return; }
+    static float from[N+2][3]; float* f=from[&t-g_tangle],go=0; for(int k=0;k<3;k++){ go+=(o[k]-f[k])*(o[k]-f[k]); f[k]=o[k]; } if(go>.004f*.004f) std::fill(t.hold.begin(),t.hold.end(),(u8)0); // walking shakes it loose
+    int bad=0; for(u32 i=0;i<num;i++){ float *x=&now[i*3],*a=&t.was[0][i*3],*b=&t.was[1][i*3],s=0,r=0; for(int k=0;k<3;k++){ s+=(x[k]-a[k])*(x[k]-a[k]); r+=(x[k]-b[k])*(x[k]-b[k]); }
+        if(t.hold[i]){ t.hold[i]--; bad++; for(int k=0;k<3;k++){ x[k]=(x[k]+a[k])/2; q[i*4+k]=prev[i*4+k]=x[k]+o[k]; } continue; }
+        if(s>.006f*.006f&&r<s*.16f){ if(++t.run[i]>=6){ t.run[i]=5; t.hold[i]=90; } } else t.run[i]=0; }
+    t.was[1].swap(t.was[0]); t.was[0].swap(now); if(bad&&!t.told){ t.told=true; Log("[multi] robe of %s calmed, %d points",who,bad); } }
+static void UntangleAll(u8* game,bool theirs){
+    static const char* who[N]={"slot 0","slot 1","slot 2"}; u8* barn=P(game,0x1e0); Untangle(game,barn+LOCAL,g_tangle[N],"mine"); if(theirs) Untangle(game,barn+REMOTE,g_tangle[N+1],"the partner"); else g_tangle[N+1].piece=0;
+    for(auto& s:g_s) if(s.shown) Untangle(game,s.d,g_tangle[&s-g_s],who[&s-g_s]); else g_tangle[&s-g_s].piece=0; }
 static void CapeUpdate(u8* r,u8* game){
     POINT("before cape"); Fn<void>(0x2177c0,r,game); POINT("after own cape"); if(!g_loaded) return; WearOwn(game); u8* barn=P(game,0x1e0); u8* own=barn+REMOTE; float dt=*(float*)(P(game,0x68)+0x10);
     bool theirs=(barn[0xa2]||barn[0xa4])&&!own[0x201c]&&*(int*)(barn+0x64)==*(int*)(barn+0x14); bool first=!theirs;
@@ -448,7 +469,7 @@ static void CapeUpdate(u8* r,u8* game){
         Wear(game,d,(int)(&s-g_s));
         c.mode=(Tier(d)>3?2:0)+(Snow(game)?1:0); // scarf look, as 0x217c30 sets it for the partner
         Fn<void>(0x217a70,r,d,*(float*)(B+0x3c943dc),*(float*)(B+0x3763b38),*(float*)(B+0x3763b3c));
-        Fn<void>(0x24c010,(void*)d,dt,(void*)&c,(void*)0,(void*)0,(void*)P(game,0x150)); POINT("after extra cape"); } }
+        Fn<void>(0x24c010,(void*)d,dt,(void*)&c,(void*)0,(void*)0,(void*)P(game,0x150)); POINT("after extra cape"); } UntangleAll(game,theirs); }
 // Touching travellers glow, sparkle and fill each other's scarf. The game (LinkModule) works that out for its own pair only, so
 // the same function is run for me and every extra player, each with a state of its own, and the results are added up.
 // Whether two others touch each other needs no work here: everybody sends "I am touching somebody" (+0x50) with their state.
@@ -525,13 +546,14 @@ static const float ROOM=.95f; // between neighbours when there are three or more
 static float g_spawn[3]; // where the level begins
 static const float BEHIND=1.6f; // the mountain begins in a gorge only two can walk abreast in: the third and fourth go behind the first two
 static bool Mountain(u8* game){ return !strcmp((const char*)(game+0x1c02f0),"Level_Mountain"); }
+static float* Where(u64 who); static float Flat(const float* a,const float* b);
 static u8* Seat(u8* t,float* pos,bool pair,bool host){
-    if(g_loaded&&AtAltar(t)&&P(t,0x98)&&!P(t,0xa0)){ // the first level has one place for everybody: a row beside it, ordered by id
-        u64 f[3]; int c=party::Friends(f),rank=0; for(int i=0;i<c;i++) rank+=f[i]<party::Self(); u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!c) return own;
-        __declspec(align(16)) static u8 row[0x80]; memcpy(row,own,0x80); float* p=(float*)(row+0x10),*q=(float*)(row+0x20),side=(rank-c*.5f)*(c>1?ROOM:.68f);
-        p[0]+=side*(1-2*(q[1]*q[1]+q[2]*q[2])); p[2]+=side*2*(q[0]*q[2]-q[3]*q[1]); g_seated=GetTickCount64(); Log("[multi] altar place %d of %d: %.1f %.1f %.1f",rank+1,c+1,p[0],p[1],p[2]); return row; }
+    if(g_loaded&&t[0xc1]&&P(t,0x98)&&!P(t,0xa0)){ // the first level is meant for one: one place for everybody at its altar and in its scenes (the title at the first symbol). A row beside it, ordered by id
+        bool altar=AtAltar(t); u64 f[3]; int c=party::Friends(f),rank=0,here=0; u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); for(int i=0;i<c;i++){ rank+=f[i]<party::Self(); float* he=Where(f[i]); here+=he&&Flat(he,(float*)(own+0x10))<60; } if(!c||(!altar&&(strcmp((const char*)(g_game+0x1c02f0),"Level_Graveyard")||(g_visionAt?GetTickCount64()-g_visionAt<15000:!here)))) return own; /* the vision begins with everybody alone, in the middle of the picture; 24 s later, behind the picture of the mountain, all are put back to the altar: there each needs a place again. The other levels have two places for that, and single ones only for the pictures inside a vision */
+        __declspec(align(16)) static u8 row[0x80]; memcpy(row,own,0x80); float* p=(float*)(row+0x10),*q=(float*)(row+0x20),side=(rank-c*.5f)*(c>1||!altar?ROOM:.68f);
+        p[0]+=side*(1-2*(q[1]*q[1]+q[2]*q[2])); p[2]+=side*2*(q[0]*q[2]-q[3]*q[1]); if(altar) g_seated=GetTickCount64(); else PutBack(); Log("[multi] %s place %d of %d: %.1f %.1f %.1f",altar?"altar":"scene",rank+1,c+1,p[0],p[1],p[2]); return row; }
     u8* own=Fn<u8*>(0x16ff10,t,pos,pair,host); if(!g_loaded||!P(t,0xa0)||!P(t,0x98)) return own;
-    if(t[0xc1]) g_seated=GetTickCount64(); bool local=t[0xc1]!=0; u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate,f[3]; int c=party::Friends(f),rank=party::Self()<who; bool known=local&&!Linked(barn,mate);
+    if(t[0xc1]) g_seated=GetTickCount64(); bool local=t[0xc1]!=0; if(local) PutBack(); u8* barn=P(g_game,0x1e0); u64 mate=party::GamePartner(),who=local?party::Self():mate,f[3]; int c=party::Friends(f),rank=party::Self()<who; bool known=local&&!Linked(barn,mate);
     for(int i=0;i<c;i++){ rank+=f[i]<who; known|=f[i]==mate; } if(!c||!known) return own; // numbered over the whole party, not only those already here: people enter a level one after another, and each must still get a place of their own
     u8* a=Fn<u8*>(0x16ff10,t,pos,true,local),*b=Fn<u8*>(0x16ff10,t,pos,true,!local); float* pa=(float*)(a+0x10),*pb=(float*)(b+0x10),d[3],len=0;
     for(int i=0;i<3;i++){ d[i]=pb[i]-pa[i]; len+=d[i]*d[i]; } if(len<0.01f) return own; float k=len<2.6f||!strcmp((const char*)(g_game+0x1c02f0),"Level_Summit")?-1.f:1.f/3; // the lift-off: 2 m apart, no room in between
@@ -546,7 +568,7 @@ static u8* Seat(u8* t,float* pos,bool pair,bool host){
 static float g_aside; // how far from the first level's starting spot I have been put
 static bool g_sat; static std::vector<u8*> g_held,g_inBranch; static std::map<u64,ULONGLONG> g_satAt;
 static u8* g_ring; static ULONGLONG g_satSince, g_rose; static bool g_rising, g_letGo; static std::vector<u8*> g_bound; // g_ring: the zone that seated me; g_bound: elements that hold my controls
-static void ForgetSeats(){ g_visionAt=0; g_alone=false; g_sat=g_rising=g_letGo=false; g_aside=0; g_ring=0; g_rose=0; g_held.clear(); g_inBranch.clear(); g_satAt.clear(); g_bound.clear(); }
+static void ForgetSeats(){ g_visionAt=g_back=0; g_alone=false; g_sat=g_rising=g_letGo=false; g_aside=0; g_ring=0; g_rose=0; g_held.clear(); g_inBranch.clear(); g_satAt.clear(); g_bound.clear(); }
 static std::map<u32,void*> g_virtual; // functions the mod has replaced in the class tables
 static bool Updates(u8* e,u32 rva){ void* f=*(void**)(*(u8**)e+0x10); if(f==(void*)(B+rva)) return true; auto i=g_virtual.find(rva); return i!=g_virtual.end()&&f==i->second; } // the kind of an element, by its own function or the mod's in its place
 static int Standing(u8* game){ // how many of the party are in my level and not seated yet
@@ -555,7 +577,7 @@ static int Standing(u8* game){ // how many of the party are in my level and not 
         auto a=g_satAt.find(f[i]); if(in&&(a==g_satAt.end()||now-a->second>4000)) n++; } return n; }
 static void TellSeat(u8* game,u8 how){ // 0 = not seated, 1 = seated, 2 = everybody sits, the vision begins
     u8 b[sizeof(Head)+1]; Head h=MakeHead(mSat,game); memcpy(b,&h,sizeof h); b[sizeof h]=how; u64 f[3]; int c=party::Friends(f); for(int i=0;i<c;i++) party::Send(f[i],b,sizeof b,true); }
-static void Begin(){ if(g_held.empty()) return; std::vector<u8*> go; go.swap(g_held); Log("[multi] everybody sits: the vision begins"); g_visionAt=GetTickCount64(); g_alone=false; for(u8* e:go) (*(void(***)(void*))e)[5](e); }
+static void Begin(){ if(g_held.empty()) return; std::vector<u8*> go; go.swap(g_held); Log("[multi] everybody sits: the vision begins"); g_visionAt=GetTickCount64(); g_back=0; g_alone=false; for(u8* e:go) (*(void(***)(void*))e)[5](e); }
 // While others are still to come, a push of the stick makes me stand up again. What seated me is made ready to do it once more: elements are
 // started once (+0xa = may still start), and the zone (+0x62 = I am inside) reacts only after I have left it and come back.
 template<class F> static void EachStep(u8* list,int deep,F f){ if(list) for(u64 i=0;i<*(u64*)(list+0x10)&&i<16;i++){ u8* e=Fn<u8*>(0xc2bd0,(void*)(*(u8***)(list+8))[i]); if(!e) continue; f(e); if(deep&&Updates(e,0x15be60)) EachStep(P(e,0x48),deep-1,f); } }
@@ -801,6 +823,7 @@ static void Hijack(u8* t,u8* game){ // the first level is meant for one: it puts
     u64 f[3]; float dur=*(float*)(t+0x48); if(dur>1e5f&&party::Active()&&party::Friends(f)&&!strcmp((const char*)(game+0x1c02f0),"Level_Graveyard")){
         static bool held; held=false; if(dur<1e7f&&g_ring) EachStep(P(g_ring,0x50),2,[](u8* e){ if(Updates(e,0x17d770)&&e[9]) held=true; });
         if(!held){ t[9]=0; Log("[multi] first level: the partner stays in sight"); return; } }
+    if(g_back){ t[9]=0; return; } // the vision is behind us: nobody is taken away any more
     Fn<void>(0x170cd0,t,game); }
 static void Swim(u8* t,u8* game){
     Fn<void>(0x1569a0,t,game); u8* mark=P(t,0x48); if(!mark||!g_loaded) return; float top=*(float*)(mark+0x14)-0.5f;
@@ -1050,14 +1073,23 @@ static void KeepFound(u8* game){
     u8* d=P(game,0x170); u32 has[14]; has[0]=*(u32*)(d+0x30); for(int i=0;i<13;i++) has[i+1]=*(u32*)(d+0x5c+i*0x158); int long_=*(int*)(P(game,0x1e0)+0x11c);
     if(known){ for(int i=0;i<14;i++) if(has[i]&~had[i]) found=now; if(long_>scarf&&scarf>=0) found=now; } known=true; memcpy(had,has,sizeof had); scarf=long_;
     if(found&&now-found>2500&&*(int*)(P(game,0x50)+0x200bc)==1){ found=0; Log("[save] a symbol or mural was found: saving"); Fn<void>(0xd7c00,game); } }
+// The first level, when loaded, asks where the player comes from (EventFromXmb, 0x21bda0; menu +0xe8 and +0xec): the title when the game was just started, otherwise the list "Companions Met Along The Way".
+// The list belongs after the credits only: it came up when joining a friend, as if the journey were over (the user, real Steam, 2026-12-30). Without it one simply stands on the first dune.
+static bool g_credits; static void FromTitle(u8* e){ u8* m=P(e,0x48); if(*(int*)(m+0xe8)!=1&&*(int*)(m+0xec)!=1&&!g_credits){ e[0xa]=0; u8 *day=P(e,0x50),*night=P(e,0x58);
+        // The level is loaded as after the credits: night, dawn comes with the list. Daylight and scenery as at the title, without its menu and black screen; the opening films wait for "New Journey" and must not.
+        int k=0; auto fire=[](u8* x){ (*(void(**)(u8*))(*(u8**)x+0x28))(x); }; bool known=day&&night&&*(u64*)(day+0x10)==9; if(known){ EachStep(day,0,[&](u8* x){ if(k==0||k==4||k==5||k==7||k==8) fire(x); k++; }); k=0; EachStep(night,0,[&](u8* x){ if(!k++) fire(x); }); }
+        Log("[multi] first level, not after the credits: no list of companions, daylight %d",known); return; }
+    if(g_credits) Log("[multi] first level after the credits"); g_credits=false; Fn<void>(0x21bda0,e); }
 static void MenuUpdate(u8* menu,u8* game){
     static ULONGLONG calm,asked; static int to=-1; ULONGLONG now=GetTickCount64(); int level=*(int*)(P(game,0x1e0)+0x14);
     // "Continue" says the journey has begun while the menu's own level is still there, so a level counts only after two quiet seconds.
-    static int was=-1; static u8 begun; if(!g_loaded||level!=was||begun!=menu[0x21]||game[0x1c0330]) calm=now; was=level; begun=menu[0x21]; // 0x1c0330: name of the level waiting to be loaded
+    static int was=-1; static u8 begun; if(g_loaded&&level!=was&&level>0) g_credits=level==8; if(!g_loaded||level!=was||begun!=menu[0x21]||game[0x1c0330]) calm=now; was=level; begun=menu[0x21]; // 0x1c0330: name of the level waiting to be loaded
     party::SetLevel(menu[0x21]&&now-calm>2000?level:-1); g_playing=menu[0x21]!=0; if(g_loaded) Follow(game); KeepFound(game); if(g_loaded) Met(game);
     if(g_loaded) Beside(game,now,now-calm); int want=party::PullTo(); if(want>=0&&now-calm>2000&&!(to==want&&now-asked<30000)){ // not while a level is loading, and once per target
         { to=want; asked=now; bool title=!menu[0x21]; char n[32]; sprintf_s(n,"Level_%s",names[want]); Log("[multi] going to %s%s",n,title?" from the title menu":""); party::Say("Joining session");
-            if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
+            // The friend has begun a new journey while we were in the title menu: begin it with them, with the opening film. This is what "New Journey" does (0x21aede), the level is loaded already.
+            if(title&&want==0&&level==0&&party::HostAtOpening()){ Log("[multi] beginning the journey with the friend"); Fn<void>(0x21a710,game); menu[0x3c]=menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0x21aa70,menu,game); return; }
+            g_credits=false; if(title) Fn<void>(0xdaad0,game); menu[0x21]=1; *(float*)(B+0x403e290)=-2; Fn<void>(0xda6c0,game,(const char*)n,false,false); } }
     if(want<0) to=-1; Fn<void>(0x21aa70,menu,game); }
 // Unlocking an achievement, the game copies "<description> ==> new" into 128 bytes on the stack without looking at the length. The Russian text
 // of number 9 has 177 bytes, and the game crashed when a new journey began. Cut it, not inside a letter.
@@ -1068,7 +1100,7 @@ bool multi::Install(){
     return Redirect(0x2ba28a,0x2e3090,(void*)AwardText)&&Redirect(0x161f9f,0x26eaa0,(void*)NameText)&&Virtual(0x219150,(void*)Meditate)&&Virtual(0x189b00,(void*)Trophy)&&Redirect(0xd6dbc,0xa2ec0,(void*)Init)&&Redirect(0xdc326,0xe45b0,(void*)Stones)&&Redirect(0x9f2b3,0x9d1e0,(void*)Figure)&&Virtual(0x166410,(void*)Zone)&&Virtual(0x15c350,(void*)LeaveLevel)&&Virtual(0x173590,(void*)StartSpot)&&PatchLift()&&Redirect(0x1599e0,0x158fb0,(void*)Carried)&&Redirect(0x1665b7,0x166710,(void*)ZoneFar)&&Redirect(0x1665da,0x166710,(void*)ZoneFar)&&Redirect(0x166601,0x166710,(void*)ZoneFar)&&Redirect(0x16f5f8,0xc2bd0,(void*)AltarStep)&&Redirect(0x15bf35,0xc2bd0,(void*)BranchStep)&&Redirect(0xd97b5,0xa32c0,(void*)Load)&&Redirect(0xd9fbc,0xa3fe0,(void*)Unload)&&
       Redirect(0xdb9e5,0x118030,(void*)Update)&&Redirect(0x1183be,0xa54a0,(void*)UpdateLocal)&&Redirect(0xdbe8f,0x118690,(void*)UpdateData)&&Redirect(0xdbea2,0x117790,(void*)Render)&&Redirect(0xdbeae,0x118df0,(void*)Post)&&
       Redirect(0x10e329,0x10f0a0,(void*)AddShell)&&Redirect(0xdc8b4,0x10e360,(void*)Glow)&&Redirect(0xdd80c,0xde050,(void*)NetFrame)&&PatchVisible()&&Redirect(0x8a81e,0x273640,(void*)SetRobe)&&Redirect(0x8a84b,0x273640,(void*)SetRobe)&&Redirect(0x8a8c7,0x273640,(void*)SetRobe)&&Redirect(0x8a8ea,0x273640,(void*)SetRobe)&&Redirect(0x8a90d,0x273640,(void*)SetRobe)&&Redirect(0x8a933,0x273640,(void*)SetRobe)&&Virtual(0x217630,(void*)CapeInit)&&Virtual(0x2177c0,(void*)CapeUpdate)&&Redirect(0x24e4f8,0x13fbb0,(void*)SongOut)&&Redirect(0x13fba4,0x13fbb0,(void*)CryOut)&&Redirect(0x19f8d1,0x1a0090,(void*)Fish)&&Redirect(0x1a8203,0x10ba80,(void*)FishSay)&&Redirect(0x1a84a8,0x10ba80,(void*)FishSay)&&Redirect(0x1a87c8,0x10ba80,(void*)FishSay)&&Redirect(0x1a8a09,0x10ba80,(void*)FishSay)&&Redirect(0x1a8d74,0x10ba80,(void*)FishSay)&&Redirect(0x1a8f34,0x10ba80,(void*)FishSay)&&Redirect(0x1a90d2,0x10ba80,(void*)FishSay)&&Redirect(0x1403d9,0x13e6b0,(void*)SongUpdate)&&Virtual(0x165370,(void*)AsParty<0x165370>)&&Virtual(0x1882c0,(void*)AsParty<0x1882c0>)&&Virtual(0x18ac60,(void*)Wind)&&Virtual(0x172230,(void*)BothHere)&&Virtual(0x1569a0,(void*)Swim)&&
-      Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
+      Virtual(0x21bda0,(void*)FromTitle)&&Virtual(0x1739a0,(void*)WithMate<0x1739a0>)&&Virtual(0x173af0,(void*)WithMate<0x173af0>)&&Virtual(0x16b240,(void*)WithNearest<0x16b240>)&&
       Virtual(0x163a60,(void*)ForOthers<0x163a60>)&&Virtual(0x163740,(void*)ForOthers<0x163740>)&&Virtual(0x1647a0,(void*)Surf)&&Virtual(0x17d770,(void*)Settings)&&Redirect(0x14a94b,0x25c380,(void*)Strand)&&
       Virtual(0x2262b0,(void*)Cam<0x2262b0>)&&Virtual(0x2299d0,(void*)Cam<0x2299d0>)&&Virtual(0x22ed60,(void*)Cam<0x22ed60>)&&Virtual(0x167d30,(void*)ClothColour)&&Virtual(0x171100,(void*)Fade<0x171100>)&&Virtual(0x17cb40,(void*)Fade<0x17cb40>)&&Virtual(0x1b5920,(void*)Kiss<0x1b5920>)&&Virtual(0x1b5cd0,(void*)Kiss<0x1b5cd0>)&&Redirect(0x1b10c2,0x1b1110,(void*)Rider)&&Redirect(0x19b9a6,0x19be80,(void*)Boost)&&
       Redirect(0x1a68fe,0x19fc70,(void*)FishFriend)&&Redirect(0x1a0674,0x19fc70,(void*)FishFriend)&&Redirect(0x1a5c89,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4d81,0x19fc70,(void*)FishFriend)&&Redirect(0x1a352e,0x19fc70,(void*)FishFriend)&&Redirect(0x1a11ab,0x19fc70,(void*)FishFriend)&&Redirect(0x1a6290,0x19fc70,(void*)FishFriend)&&Redirect(0x1a2696,0x19fc70,(void*)FishFriend)&&Redirect(0x1a1108,0x19fc70,(void*)FishFriend)&&Redirect(0x1a4f53,0x19fc70,(void*)FishFriend)&&

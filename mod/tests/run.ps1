@@ -8,7 +8,7 @@ for ($i = $First; $i -le $Copies; $i++) {
     if (-not (Test-Path $cfg) -and (Test-Path $seed)) { Copy-Item $seed $cfg }
     if (Test-Path $cfg) {
         $t = [IO.File]::ReadAllText($cfg)
-        $t = [regex]::Replace($t, '<Screen [^>]*/>', "<Screen Anisotrophy=`"4`" FXAA=`"true`" FullScreen=`"false`" Height=`"$H`" MultiSampleCount=`"1`" VSync=`"true`" Width=`"$W`"/>")
+        $t = [regex]::Replace($t, '<Screen [^>]*/>', "<Screen Anisotrophy=`"4`" FXAA=`"true`" FullScreen=`"false`" Height=`"$H`" MultiSampleCount=`"1`" VSync=`"$(if ("$env:JT_FREE" -split "," -contains "$i") {"false"} else {"true"})`" Width=`"$W`"/>")
         [IO.File]::WriteAllText($cfg, $t)
     }
     $env:JT_INSTANCE = "$i"; $env:JT_DIR = $rt

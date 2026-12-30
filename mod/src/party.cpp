@@ -37,7 +37,7 @@ static const char* VER="7"; static const int LIMIT=4;
 #endif
 
 static u64 g_self, g_party, g_peer;               // g_peer: the one member the game itself is linked to
-struct Mate{ u64 id, partner; ULONGLONG heard, odd; bool in; int level=-1; bool still=false, onWay=false; ULONGLONG moved=0; float spot[3]={}; int colour=0; u32 ticket=0; }; static std::vector<Mate> g_members; // the others in the party
+struct Mate{ u64 id, partner; ULONGLONG heard, odd; bool in; int level=-1; bool still=false, onWay=false, walked=false; ULONGLONG moved=0; float spot[3]={}; int colour=0; u32 ticket=0; }; static std::vector<Mate> g_members; // the others in the party
 static std::deque<std::pair<std::string,u64>> g_news; void party::Say(const char* t,u64 who){ g_news.push_back({t,who}); }
 bool party::TakeNotice(std::string* t,u64* who){ if(g_news.empty()) return false; *t=g_news.front().first; *who=g_news.front().second; g_news.pop_front(); return true; }
 static Mate* Find(u64 id){ for(auto& m:g_members) if(m.id==id) return &m; return 0; }
@@ -217,6 +217,7 @@ void party::Invite(){ if(!g_ready||g_joining) return; if(g_party){ S.invite(g_pa
 void party::SetLevel(int l){ if(l==g_level) return; g_level=l; Log("[party] my level is %d",l); if(g_party) SendState(); }
 int party::PullTo(){ if(!g_party||!g_host) return -1; Mate* m=Find(g_host); if(!m){ g_host=0; return -1; } if(!m->heard||m->level<0||m->level>7) return -1; // the host is in the menu, loading or in the credits: wait
     if(m->level==g_level){ g_beside=g_host; g_besideAt=GetTickCount64(); g_host=0; Log("[party] on the level of the host"); return -1; } return m->level; }
+bool party::HostAtOpening(){ Mate* m=Find(g_host); return m&&m->level==0&&!m->walked; }
 void party::SetSpot(const float* p){ bool on=p!=0; if(on) memcpy(g_spot,p,12); if(on!=g_still){ g_still=on; if(g_party) SendState(); } }
 bool party::SpotOfHost(float* p){ if(!g_party||!g_beside) return false; Mate* m=Find(g_beside); if(!m){ g_beside=0; return false; } if(!m->still||GetTickCount64()-m->moved<1500||m->level<0||m->level!=g_level) return false; memcpy(p,m->spot,12); return true; }
 void party::AtHost(){ g_beside=0; if(g_party) SendState(); }
@@ -232,7 +233,7 @@ void party::Pump(){
         u32 n;
         while(Call<bool>(S.net,netAvail,&n,CTRL)){ std::vector<u8> b(n?n:1); u64 from=0; u32 got=0; if(!Call<bool>(S.net,netRead,(void*)b.data(),n,&got,&from,CTRL)) break;
             Mate* m=Find(from); if(!m||!got) continue; if(!m->heard) Log("[party] link to friend %llu is up",from); m->heard=GetTickCount64();
-            if(b[0]==cState&&got>=10){ m->in=b[1]!=0; memcpy(&m->partner,&b[2],8); m->level=got>10&&b[10]<9?b[10]:-1; m->still=got>23&&b[11]==1; m->onWay=got>11&&b[11]==2; if(m->onWay||m->level<0) m->moved=GetTickCount64(); if(m->still){ memcpy(m->spot,&b[12],12); for(float f:m->spot) if(!(f>-1e5f&&f<1e5f)) m->still=false; } if(got>=29){ m->colour=b[24]<COLOURS?b[24]:0; memcpy(&m->ticket,&b[25],4); } if(from==g_peer){ g_peerIn=m->in; Announce(); } }
+            if(b[0]==cState&&got>=10){ m->in=b[1]!=0; memcpy(&m->partner,&b[2],8); int l=got>10&&b[10]<9?b[10]:-1; if(l!=m->level) m->walked=false; m->level=l; m->still=got>23&&b[11]==1; if(m->still) m->walked=true; m->onWay=got>11&&b[11]==2; if(m->onWay||m->level<0) m->moved=GetTickCount64(); if(m->still){ memcpy(m->spot,&b[12],12); for(float f:m->spot) if(!(f>-1e5f&&f<1e5f)) m->still=false; } if(got>=29){ m->colour=b[24]<COLOURS?b[24]:0; memcpy(&m->ticket,&b[25],4); } if(from==g_peer){ g_peerIn=m->in; Announce(); } }
             else if(from!=g_peer) continue;
             else if(b[0]==cChat){ if(g_in) AddChat(from,&b[1],got-1); }
             else if(b[0]==cBye&&g_connected){ Log("[party] friend hung up"); EndCall(false); g_hangUp=true; } }
