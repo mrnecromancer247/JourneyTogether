@@ -157,7 +157,7 @@ static bool AboutPartner(u8* t){
 static void Receive(u8* game){
     u8* barn=P(game,0x1e0); u8 b[1200]; u64 from; u32 n;
     while(party::Read(&from,b,sizeof b,&n)){ if(n<sizeof(Head)) continue; Head h; memcpy(&h,b,sizeof h); u8* p=b+sizeof h; bool here=h.level==*(int*)(barn+0x14)&&h.epoch==P(game,0x260)[0x2010];
-        if(h.type==mState){ Slot* s=SlotOf(from); if(!s||!s->sh||(s->have&&(short)(h.seq-s->seq)<=0)) continue; u8 t[1264]={}; memcpy(t,p,n-sizeof h); Stream st=Open(t,(u32)(n-sizeof h),false);
+        if(h.type==mState){ Slot* s=SlotOf(from); if(!s||!s->sh||(s->have&&(short)(h.seq-s->seq)<=0&&GetTickCount64()-s->last<2000)) continue; /* 2 s of silence: they may have started the game anew and count from 0 */ u8 t[1264]={}; memcpy(t,p,n-sizeof h); Stream st=Open(t,(u32)(n-sizeof h),false);
             Fn<bool>(0x117600,s->sh+0x60,&st); Fn<bool>(0xa1660,s->sh+0x28d30,&st); *(int*)(s->sh+0x64)=h.level; s->seq=h.seq; s->have=true; s->last=GetTickCount64(); *(float*)(s->sh+0x28dc4)=0; }
         else if(h.type==mVars){ if(here&&g_vars.size()&&g_varLevel==h.level) TakeVars(game,p,b+n); }
         else if(h.type==mAim&&here&&n==sizeof h+12){ u32 id=*(u32*)p; u64 who=*(u64*)(p+4); if(id&HIT) HitIn(id&~HIT,who); else if(id&RIDE) LiftIn(id&~RIDE,who); else AimIn(id,who); }
@@ -190,7 +190,8 @@ static void ForgetPose(u8* me){
 // for "none" does not end a sitting. So for half a minute a movement that is the very one from before the change counts as "none". And +0x56, "was sitting"
 // (0xa64a6: sits down again when nothing plays), is kept at 0 until the first movement of the new level, also in the state as received (got is its +0x78), which the game copies
 // over the partner every frame. The first state sent from a new level still has the mark (ForgetPose).
-static u32 g_stale; static ULONGLONG g_newLevel;
+// Only for those who were on the old level with me: a friend who sits on the level I am coming to (I return after a crash) really sits.
+static u32 g_stale; static ULONGLONG g_newLevel, g_visionDone;
 // After a vision the received "stand up" (0x96) is not played and the friend stays seated on the other screen until their next movement, 20 s and more.
 // Who says they are not sitting (received +0x56 is 0, movement "stand up" or "none") but still sits here for 0.3 s is stood up.
 static void StandUp(u8* d,u32 got,bool sits){
@@ -249,7 +250,7 @@ static void Load(void* d,void* a,void* b,void* c,void* e,void* f,const char* mes
 static void ForgetGuards();
 static void ForgetSeats(); static void ForgetExit();
 static void DustEnd();
-static void Unload(void* d,void* m){ DustEnd(); g_stale=g_game?*(u32*)(P(g_game,0x1e0)+0x28d98):0; for(auto& s:g_s) s.stale=s.sh?*(u32*)(s.sh+0x28d98):0; Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ClothForget(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
+static void Unload(void* d,void* m){ DustEnd(); int old=g_game?*(int*)(P(g_game,0x1e0)+0x14):-1; g_stale=g_game&&*(int*)(P(g_game,0x1e0)+0x64)==old?*(u32*)(P(g_game,0x1e0)+0x28d98):0; for(auto& s:g_s) s.stale=s.sh&&*(int*)(s.sh+0x64)==old?*(u32*)(s.sh+0x28d98):0; Fn<void>(0xa3fe0,d,m); g_loaded=false; g_vars.clear(); ClothForget(); ForgetGuards(); ForgetSeats(); ForgetExit(); g_varLevel=-1; for(auto& s:g_s) if(s.d) Fn<void>(0xa3fe0,(void*)s.d,m); Log("[multi] extra players unloaded"); }
 // What the level start-up object (0x173590) does for the built-in remote: outfit, skeleton, scale, "ready" flag.
 static void Dress(u8* d,u8* like,u8* game){
     *(u32*)(d+0x1430)=*(u32*)(like+0x1430); u8* o=P(like,0x2238); if(!o||!like[0x1479]||(P(d,0x2238)==o&&d[0x1479])) return;
@@ -265,7 +266,7 @@ static void UpdateLocal(u8* me,u8* game,void* dir,void* cam,u8* other,u8 f){ // 
 // until the altar gives the controls back, the game's own partner is taken over as well (+0xa3, what HijackRemotePlayer sets) and put far below.
 static ULONGLONG g_visionAt, g_covered; static bool g_alone; static bool Bound(u8* game);
 static void Vision(u8* barn,u8* game){
-    if(!g_visionAt) return; static bool held; ULONGLONG now=GetTickCount64(),t=now-g_visionAt; bool bound=Bound(game); if(t<100) held=false; held|=bound; if(!party::Active()||t>240000||(t>5000&&!bound&&(held||t>20000))){ Log("[multi] the vision is over after %llu ms",t); g_visionAt=0; g_alone=false; return; }
+    if(!g_visionAt) return; static bool held; ULONGLONG now=GetTickCount64(),t=now-g_visionAt; bool bound=Bound(game); if(t<100) held=false; held|=bound; if(!party::Active()||t>240000||(t>5000&&!bound&&(held||t>20000))){ g_visionDone=GetTickCount64(); Log("[multi] the vision is over after %llu ms",t); g_visionAt=0; g_alone=false; return; }
     if(!g_alone&&((g_covered>=g_visionAt&&now>=g_covered)||t>30000)){ g_alone=true; Log("[multi] alone in the vision, %llu ms after it began",t); }
     if(!g_alone||!party::GameConnected()||!(barn[0xa2]||barn[0xa4])) return; barn[0xa3]=1; if(!barn[0xa4]) return; u8* d=barn+REMOTE; float to[4]; memcpy(to,barn+0xc0,16); to[1]-=300; for(int at:{0x10,0x90,0x1bf0}) memcpy(d+at,to,16); memset(d+0x20,0,16); memset(d+0x1c00,0,16); }
 static bool Hidden(u8* barn,u8* game,Slot& s){
@@ -945,7 +946,7 @@ static void Beside(u8* game,ULONGLONG now,ULONGLONG calm){
     if(seated!=g_seated||now-g_seated<3000){ seated=g_seated; memcpy(seat,me,12); }
     if(Flat(at,me)>.3f||fabsf(at[1]-me[1])>.3f){ since=now; memcpy(at,me,12); if(!air&&(trail.empty()||Flat(trail.back().p,me)>.5f)){ Step s; memcpy(s.p,me,12); trail.push_back(s); if(trail.size()>40) trail.erase(trail.begin()); } }
     bool still=now-since>1000; float spot[3]={me[0]+.7f,me[1],me[2]}; for(size_t i=trail.size();i--;) if(Flat(trail[i].p,me)>=2){ if(Flat(trail[i].p,me)<4&&fabsf(trail[i].p[1]-me[1])<1.5f) memcpy(spot,trail[i].p,12); break; }
-    party::SetSpot(now-flew>1000&&calm>2000&&Flat(seat,me)>2?spot:0);
+    party::SetSpot(now-flew>1000&&calm>2000&&(Flat(seat,me)>2||g_visionDone>g_seated)?spot:0);
     u64 host=party::HostToReach(); if(!host||!g_game||(summit&&!up)) return; float* he=Where(host); if(he&&Flat(he,me)<15&&fabsf(he[1]-me[1])<15){ Log("[multi] beside the host"); party::AtHost(); return; }
     float to[4]={0,0,0,1}; if(calm<4000||(!still&&calm<15000)||now-tried<4000||!party::SpotOfHost(to)) return; // the level's own opening steps come first
     float gap=Flat(to,me); if(++tries>3){ Log("[multi] could not get to the host"); party::AtHost(); return; }

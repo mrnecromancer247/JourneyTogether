@@ -40,9 +40,9 @@ static Shared* S; static HANDLE g_mx; static int g_self = -1;
 struct Lock { Lock(){ WaitForSingleObject(g_mx, INFINITE);} ~Lock(){ ReleaseMutex(g_mx);} };
 // A bad network for tests: runtime/net.txt holds "delay jitter loss" (one way, ms, ms, percent), read again every second, so it can be changed while the copies run.
 static double Now(){ static LARGE_INTEGER f; if(!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart*1000./f.QuadPart; } // the same for all copies
-static float g_delay,g_jitter,g_loss; static double g_last[4]; static u32 g_sent,g_lost;
-static void ReadNet(){ static double at=-1e9; double t=Now(); if(t-at<1000) return; at=t; char f[MAX_PATH]=""; GetEnvironmentVariableA("JT_DIR",f,sizeof f); strcat_s(f,"\\net.txt"); float v[3]={};
-    if(FILE* h=_fsopen(f,"r",_SH_DENYNO)){ if(fscanf_s(h,"%f %f %f",v,v+1,v+2)<1) v[0]=v[1]=v[2]=0; fclose(h); }
+static float g_delay,g_jitter,g_loss; static volatile ULONGLONG g_ghost=5000; /* a dead copy stays in the lobby for so long (net.txt, 4th number, seconds; 5 when absent) */ static double g_last[4]; static u32 g_sent,g_lost;
+static void ReadNet(){ static double at=-1e9; double t=Now(); if(t-at<1000) return; at=t; char f[MAX_PATH]=""; GetEnvironmentVariableA("JT_DIR",f,sizeof f); strcat_s(f,"\\net.txt"); float v[4]={0,0,0,5};
+    if(FILE* h=_fsopen(f,"r",_SH_DENYNO)){ if(fscanf_s(h,"%f %f %f %f",v,v+1,v+2,v+3)<1) v[0]=v[1]=v[2]=0; fclose(h); } g_ghost=(ULONGLONG)(v[3]*1000);
     if(v[0]!=g_delay||v[1]!=g_jitter||v[2]!=g_loss){ g_delay=v[0]; g_jitter=v[1]; g_loss=v[2]; Log("[local] network: %.0f ms one way, up to %.0f more, %.1f%% lost (before: sent %u, lost %u)",g_delay,g_jitter,g_loss,g_sent,g_lost); g_sent=g_lost=0; } }
 static float Chance(){ static u32 x=GetCurrentProcessId()*2654435761u|1; x^=x<<13; x^=x>>17; x^=x<<5; return (x>>8)/16777216.f; }
 static u64 IdOf(int i){ return 0x0110000100000000ull | (0x7E570001u + i); }
@@ -66,7 +66,7 @@ static void RemoveMember(Lobby* l,u64 who,u32 change){
 }
 static void Reap(){ // drop crashed copies
     ULONGLONG now=GetTickCount64();
-    for(int i=0;i<NP;i++) if(i!=g_self && S->peer[i].pid && now-S->peer[i].beat>5000){
+    for(int i=0;i<NP;i++) if(i!=g_self && S->peer[i].pid && now-S->peer[i].beat>g_ghost){
         Log("[local] copy %d is gone",i+1);
         for(auto& l:S->lobby) if(l.id) RemoveMember(&l,IdOf(i),4);
         S->peer[i].pid=0;
@@ -82,7 +82,7 @@ bool local::Init(int inst){
     S=(Shared*)MapViewOfFile(m,FILE_MAP_ALL_ACCESS,0,0,0); if(!S) return false;
     Lock k; g_self=inst-1; Peer& p=S->peer[g_self];
     if(p.pid && GetTickCount64()-p.beat<5000){ Log("[local] slot %d is busy",inst); return false; }
-    for(auto& l:S->lobby) if(l.id) RemoveMember(&l,IdOf(g_self),4);
+    ReadNet(); if(g_ghost<=5000) for(auto& l:S->lobby) if(l.id) RemoveMember(&l,IdOf(g_self),4); // else: still listed, nobody is told that I went and came
     p.pid=GetCurrentProcessId(); p.id=IdOf(g_self); p.beat=GetTickCount64(); p.pw=p.pr=p.ew=p.er=0;
     CreateThread(0,0,Beat,0,0,0);
     Log("[local] ready, copy %d, id %llu",inst,SelfId()); return true;
