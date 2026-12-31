@@ -173,7 +173,25 @@ static void Names(IDXGISwapChain* sc){
 static HRESULT (STDMETHODCALLTYPE *rPresent)(IDXGISwapChain*,UINT,UINT); static HRESULT (STDMETHODCALLTYPE *rSwap)(IDXGIFactory*,IUnknown*,DXGI_SWAP_CHAIN_DESC*,IDXGISwapChain**);
 static HRESULT (WINAPI *rFactory)(REFIID,void**); static decltype(&D3D11CreateDeviceAndSwapChain) rDevSwap;
 static void Slot(void* o,int i,void* hook,void** real){ void** v=*(void***)o; if(v[i]==hook) return; DWORD p; if(!VirtualProtect(v+i,8,PAGE_READWRITE,&p)) return; *real=v[i]; v[i]=hook; VirtualProtect(v+i,8,p,&p); }
-static HRESULT STDMETHODCALLTYPE hPresent(IDXGISwapChain* s,UINT i,UINT f){ if(!(f&DXGI_PRESENT_TEST)){ Names(s); Frame(s); } return rPresent(s,i,f); }
+// Movement in jerks with "60 FPS" on the counter: a frame that comes late does not show in an average. Late = more than one and a half times 1/60 s after the last one.
+// Each one worse than 45 ms is written down (at most eight a minute), and a line every minute: how many, the worst, and where the time went: "game" before the frame was handed over, "screen" waiting for the
+// graphics card and the monitor, "mod" its own work with the party, "net" the game's network.
+double menu::g_modMs, menu::g_netMs;
+double menu::Clock(){ static LARGE_INTEGER f; if(!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart*1000./f.QuadPart; }
+// The sound crackled all the time with three (real Steam, 2026-12-31): the same report says how many sounds play at once (all / really mixed, the game allows 320) and how much of its time the sound
+// engine needs (percent; near 100 it cannot keep up and crackles). FMOD's system lies at [0x3cdd9e0].
+static bool Sounds(int& all,int& real,float& dsp,float& total){
+    typedef int(*Playing)(void*,int*,int*); typedef int(*Usage)(void*,float*,float*,float*,float*,float*); static HMODULE m=GetModuleHandleA("fmod64.dll"); if(!m) return false;
+    static Playing p=(Playing)GetProcAddress(m,"?getChannelsPlaying@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAH0@Z"); static Usage u=(Usage)GetProcAddress(m,"?getCPUUsage@System@FMOD@@QEAA?AW4FMOD_RESULT@@PEAM0000@Z");
+    void** o=*(void***)((BYTE*)GetModuleHandleA(0)+0x3cdd9e0); if(!p||!u||!o||!*o) return false; float a,b,c; return !p(*o,&all,&real)&&!u(*o,&dsp,&a,&b,&c,&total); }
+static void Late(double in,double out){
+    static int most,mixed,frame; static float load; if(++frame%6==0){ int a=0,b=0; float d=0,t=0; if(Sounds(a,b,d,t)){ most=(std::max)(most,a); mixed=(std::max)(mixed,b); load=(std::max)(load,d); } static const char* fast=getenv("JT_SOUNDLOG"); if(fast&&frame%120==0) Log("[sound] now %d, mixed %d, load %.1f, in all %.1f",a,b,d,t); }
+    static double lastIn,lastOut,from,worst,sum,mod,net; static int n,late,byGame,byScreen,told; double all=in-lastIn,game=in-lastOut,wait=lastOut-lastIn; bool first=!lastIn; lastIn=in; lastOut=out; double m=menu::g_modMs,w=menu::g_netMs; menu::g_modMs=menu::g_netMs=0;
+    if(first||all>1500){ from=in; n=late=byGame=byScreen=told=0; worst=sum=mod=net=0; return; } // the start, or a level was loading
+    n++; sum+=all; mod=(std::max)(mod,m); net=(std::max)(net,w);
+    if(all>25){ late++; worst=(std::max)(worst,all); (game>wait?byGame:byScreen)++; if(all>45&&told++<8) Log("[frames] one took %.0f ms: game %.0f, screen %.0f; mod %.1f, net %.1f",all,game,wait,m,w); }
+    if(in-from<60000) return; Log("[frames] a minute: %d frames, mean %.2f ms, late %d (game %d, screen %d), worst %.0f ms; at most: mod %.1f, net %.1f; sounds %d, mixed %d, load %.0f%%",n,sum/n,late,byGame,byScreen,worst,mod,net,most,mixed,load); most=mixed=0; load=0; from=in; n=late=byGame=byScreen=told=0; worst=sum=mod=net=0; }
+static HRESULT STDMETHODCALLTYPE hPresent(IDXGISwapChain* s,UINT i,UINT f){ if(f&DXGI_PRESENT_TEST) return rPresent(s,i,f); Names(s); Frame(s); double in=menu::Clock(); HRESULT r=rPresent(s,i,f); Late(in,menu::Clock()); return r; }
 static void Watch(IDXGISwapChain* s){ if(!s) return; Slot(s,8,(void*)hPresent,(void**)&rPresent); Log("[menu] watching frames"); }
 static HRESULT STDMETHODCALLTYPE hSwap(IDXGIFactory* f,IUnknown* d,DXGI_SWAP_CHAIN_DESC* c,IDXGISwapChain** o){ HRESULT r=rSwap(f,d,c,o); if(SUCCEEDED(r)&&o) Watch(*o); return r; }
 static HRESULT WINAPI hFactory(REFIID i,void** o){ HRESULT r=rFactory(i,o); if(SUCCEEDED(r)&&o&&*o) Slot(*o,10,(void*)hSwap,(void**)&rSwap); return r; }

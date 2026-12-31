@@ -25,7 +25,7 @@ def view(c):
             if b: who=int(b); on=False
             elif a=='released': who=0; on=False
             else: on=a=='appears'
-        if who: v[who-ID+1]=('slot%d'%i if on else 'hidden',d)
+        if who: v[who-ID+1]=('slot%d'%i if rd(c,d-0x146f0+0xa2,1)!=b'\0' else 'hidden',d) # asked from the figure itself: a change of level hides everybody without a line in the log
     fl=rd(c,barn+0xa0,5); g=re.findall(r'game link goes to (\d+)',t)
     if fl[2] and g: v[int(g[-1])-ID+1]=('game',barn+0x146f0)
     return barn,v
